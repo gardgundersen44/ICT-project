@@ -33,7 +33,7 @@ def base_args(tmp_path: Path) -> list[str]:
         Base command-line arguments.
     """
     return [
-        "--objectives", "acc",
+        "--objectives", "accuracy",
         "--out-path", str(tmp_path / "out"),
         "--data-path", str(tmp_path),
     ]
@@ -129,7 +129,7 @@ def test_rejects_overwrite_and_resume(tmp_path: Path) -> None:
         ["--scenario", "lcbench", "rbv2_ranger", "--instances", "3945"],
         ["--scenario", "lcbench", "lcbench"],
         ["--scenario", "lcbench", "--instances", "1", "1"],
-        ["--scenario", "lcbench", "--objectives", "acc", "acc"],
+        ["--scenario", "lcbench", "--objectives", "accuracy", "accuracy"],
         ["--scenario", "lcbench", "--optimizers", "rnd", "rnd"],
         ["--scenario", "lcbench", "--seeds", "0", "0"],
     ],
@@ -163,7 +163,7 @@ def test_rejects_missing_data_path(tmp_path: Path) -> None:
         ["--scenario", "lcbench", "--instances", "3945"],
         ["--scenario", "lcbench", "--seeds", "0", "1", "2"],
         ["--scenario", "lcbench", "rbv2_ranger"],
-        ["--scenario", "lcbench", "--objectives", "acc", "time"],
+        ["--scenario", "lcbench", "--objectives", "accuracy", "runtime"],
     ],
     ids=[
         "one-scenario-with-instances",
@@ -270,7 +270,7 @@ def test_default_optimizers_multi_objective(
     monkeypatch.setitem(OPTIMIZERS, "so_only", SingleObjectiveOnly)
     args = parse_args(
         base_args(tmp_path)
-        + ["--scenario", "lcbench", "--objectives", "acc", "time"]
+        + ["--scenario", "lcbench", "--objectives", "accuracy", "runtime"]
     )
     assert "so_only" not in args.optimizers
     assert "rnd" in args.optimizers
@@ -286,7 +286,7 @@ def test_rejects_so_only_optimizer_with_two_objectives(
             base_args(tmp_path)
             + [
                 "--scenario", "lcbench",
-                "--objectives", "acc", "time",
+                "--objectives", "accuracy", "runtime",
                 "--optimizers", "so_only",
             ]
         )
