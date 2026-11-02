@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from src.suite import SuiteError, load_suite_file
+from src.errors import SuiteError
+from src.suite import load_suite_file
 
 
 def write_suite(tmp_path: Path, text: str) -> Path:
@@ -187,3 +188,48 @@ def test_error_message_names_file(tmp_path: Path) -> None:
     path = write_suite(tmp_path, "[scenarios]\n")
     with pytest.raises(SuiteError, match="suite.toml"):
         load_suite_file(path)
+
+
+# ---------------------------------------------------------------------------
+# requested_instances: arguments -> common format (no YAHPO data needed)
+# ---------------------------------------------------------------------------
+
+from argparse import Namespace  # noqa: E402
+
+from src.suite import requested_instances  # noqa: E402
+
+
+def suite_args(**overrides) -> Namespace:
+    """Build the arguments ``requested_instances`` reads."""
+    defaults = {"suite_file": None, "scenario": None, "instances": None}
+    defaults.update(overrides)
+    return Namespace(**defaults)
+
+
+def test_requested_single_scenario_all() -> None:
+    """One scenario without --instances means all its instances."""
+    assert requested_instances(suite_args(scenario=["lcbench"])) == {
+        "lcbench": None}
+
+
+def test_requested_several_scenarios_all() -> None:
+    """Several scenarios each mean all their instances, in order."""
+    result = requested_instances(
+        suite_args(scenario=["lcbench", "rbv2_super"]))
+    assert result == {"lcbench": None, "rbv2_super": None}
+    assert list(result) == ["lcbench", "rbv2_super"]
+
+
+def test_requested_with_instances() -> None:
+    """--instances become a tuple for the single scenario."""
+    result = requested_instances(
+        suite_args(scenario=["lcbench"], instances=["3945", "7593"]))
+    assert result == {"lcbench": ("3945", "7593")}
+    assert isinstance(result["lcbench"], tuple)
+
+
+def test_requested_from_suite_file(tmp_path: Path) -> None:
+    """A suite file is read with load_suite_file."""
+    path = write_suite(tmp_path, '[scenarios]\nlcbench = [3945]\n')
+    assert requested_instances(suite_args(suite_file=path)) == {
+        "lcbench": ("3945",)}

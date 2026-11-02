@@ -4,8 +4,9 @@ from src.setup_cli import parse_args
 import sys
 
 # Core packages.
-from yahpo_gym import local_config, BenchmarkSet
-from src.suite import SuiteError, resolve_suite
+from yahpo_gym import local_config
+from src.suite import resolve_suite
+from src.errors import SuiteError
 
 # seed = 0
 # trials = 20 + 40 *

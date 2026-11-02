@@ -4,9 +4,8 @@ import math
 import tomllib
 from yahpo_gym import list_scenarios, BenchmarkSet
 from ConfigSpace.hyperparameters import Constant
-
-class SuiteError(ValueError):
-    """Error associated with an invalid suite specification."""
+from src.errors import SuiteError
+from src.objectives import resolve_objectives, Column
 
 @dataclass(frozen=True)
 class Task:
@@ -18,7 +17,7 @@ class Task:
 class ScenarioSpec:
     name: str
     fidelity_params: tuple[str, ...]
-    metrics: tuple[str, ...]
+    metrics: tuple[Column, ...]
     dim: int
     budget: float
 
@@ -88,9 +87,9 @@ def check_scenario(name: str, data_path: Path, acceptable_scenarios: list[str]) 
     if not (data_path / name).is_dir():
         raise SuiteError(f"No data folder in {data_path} found for the scenario {name}.")
 
-def make_spec(name: str, bench: BenchmarkSet, instance: str, budget_size: float | None) -> ScenarioSpec:
+def make_spec(name: str, bench: BenchmarkSet, objectives: list[str], instance: str, budget_size: float | None) -> ScenarioSpec:
     fidelity_params = tuple(bench.get_fidelity_space().get_hyperparameter_names())
-    metrics = tuple(bench.config.y_names)
+    metrics = resolve_objectives(name, objectives, bench.config.y_names)
 
     # set_instance turns the instance parameter into a Constant, skip this in the count of dim.
     bench.set_instance(instance)
@@ -127,7 +126,7 @@ def resolve_suite(args) -> Suite:
             if len(missing_instances) > 0:
                 raise SuiteError(f"The instances: {','.join(missing_instances)} are not present in the scenario {name}.")
         resolved[name] = instances
-        specs[name] = make_spec(name, bench, instances[0], args.budget_size)
+        specs[name] = make_spec(name, bench, args.objectives, instances[0], args.budget_size)
 
     tasks = tuple(Task(name, inst) for name, insts in resolved.items() for inst in insts)
     return Suite(tasks, specs)

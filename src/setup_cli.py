@@ -2,6 +2,7 @@ import argparse
 import math
 from pathlib import Path
 from optimizers.RandomSearch import RandomSearch
+from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = PROJECT_ROOT / "results"
@@ -90,7 +91,7 @@ def setup_parser():
     parser.add_argument("--instances", nargs="+", help="Set of benchmark instances to run comparison on (optional).")
     group_instances.add_argument("--scenario", nargs="+", help="A benchmark scenario from YAHPO Gym to run comparison on.")
     group_instances.add_argument("--suite-file", type=Path, help="A custom benchmark suite for running comparison on.")
-    parser.add_argument("--objectives", nargs="+", required=True, help="The metrics that HPO algorithms should optimize over.")
+    parser.add_argument("--objectives", nargs="+", choices=list(OBJECTIVES), required=True, help="The metrics that HPO algorithms should optimize over.")
     parser.add_argument("--optimizers", nargs="+", choices=list(OPTIMIZERS), help="The set of optimizers to be used in the comparison. Defaults to all algorithms available for single-objective or multi-objective.")
     parser.add_argument("--seeds", nargs="+", default=[0], type=non_negative, help="The seeds to run comparisons over.")
     parser.add_argument("--budget-size", default=None, type=positive_float, help="The maximum budget each HPO algorithm can use.")
