@@ -43,15 +43,15 @@ def run_suite(suite: Suite, args) -> None:
                 for seed in args.seeds:
                     counter += 1
                     path = result_path(args.out_path, task, opt, seed)
-                    print(f"[{counter}/{nmb_of_iterations}] {task.scenario}/{task.instance} {opt} seed={seed}.")
 
                     # Only checks that the file exists, not if it was produced with the same settings (will be adressed later).
                     if args.resume and path.exists():
                         print(f"[{counter}/{nmb_of_iterations}] {task.scenario}/{task.instance} {opt} seed={seed}. (skipped, already exists)")
                         continue
+                    print(f"[{counter}/{nmb_of_iterations}] {task.scenario}/{task.instance} {opt} seed={seed}.")
 
                     evaluator = Evaluator(bench, task, spec)
-                    OPTIMIZERS[opt].optimize(evaluator, seed)
+                    OPTIMIZERS[opt]().optimize(evaluator, seed)
                     write_result(path, build_meta(task, spec, opt, seed), evaluator.archive)
 
 if __name__ == "__main__":
