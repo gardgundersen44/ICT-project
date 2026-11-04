@@ -63,6 +63,11 @@ def validate_args(args, parser):
             if not args.overwrite and not args.resume:
                 parser.error("Overwrite and resume arguments cannot both be False. Please select one of them.")
 
+    if args.overwrite:
+        out = args.out_path.resolve()
+        if out == PROJECT_ROOT or out in PROJECT_ROOT.parents:
+            parser.error(f"refusing to overwrite {args.out_path}: it contains the project")
+
     if not args.data_path.is_dir():
         parser.error("Could not find the YAHPO-Gym data folder.")
 

@@ -14,7 +14,7 @@ class Evaluator:
         self.budget = spec.budget
         self.full_fidelity = {hp.name: hp.upper for hp in bench.get_fidelity_space().get_hyperparameters()}
         self.spent = 0.0
-        self.history: list[dict] = []
+        self.archive: list[dict] = []
 
     @property
     def remaining(self) -> float:
@@ -30,15 +30,15 @@ class Evaluator:
 
         cost = 1.0
         if self.spent + cost > self.budget + 1e-9:
-            raise BudgetExhausted(f"Budget {self.budget} exhausted after {len(self.history)} evaluations.")
+            raise BudgetExhausted(f"Budget {self.budget} exhausted after {len(self.archive)} evaluations.")
 
         full = {**config, **self.full_fidelity}
         result = self.bench.objective_function(full)[0]
         raw = tuple(float(result[c.name]) for c in self.metrics)
 
         self.spent += cost
-        self.history.append({
-            "index": len(self.history),
+        self.archive.append({
+            "index": len(self.archive),
             "cost": cost,
             "spent": self.spent,
             "config": full,
