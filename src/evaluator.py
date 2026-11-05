@@ -1,5 +1,6 @@
 from yahpo_gym import BenchmarkSet
 from src.suite import Task, ScenarioSpec
+from ConfigSpace import ConfigurationSpace
 
 class BudgetExhausted(Exception):
     """Raised when an evaluation exceeds the budget."""
@@ -47,5 +48,5 @@ class Evaluator:
 
         return tuple(v if c.minimize else -v for v, c in zip(raw, self.metrics))
 
-    def space(self, seed: int):
+    def space(self, seed: int) -> ConfigurationSpace:
         return self.bench.get_opt_space(drop_fidelity_params=True, seed=seed)
