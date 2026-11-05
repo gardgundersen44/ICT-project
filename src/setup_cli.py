@@ -1,7 +1,7 @@
 import argparse
 import math
 from pathlib import Path
-from optimizers.RandomSearch import RandomSearch
+from optimizers.random_search import RandomSearch
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
