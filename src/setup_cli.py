@@ -2,6 +2,8 @@ import argparse
 import math
 from pathlib import Path
 from optimizers.random_search import RandomSearch
+from optimizers.optuna_ff import OptunaFF
+from optimizers.smac_hpo import SMACHPO
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -9,7 +11,9 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 DATA_DIR = PROJECT_ROOT.parent / "yahpo_data"
 
 OPTIMIZERS = {
-    "rnd": RandomSearch
+    "rnd": RandomSearch,
+    "optuna-FF": OptunaFF,
+    "smac-FF": SMACHPO
 }
 
 def non_negative(seed):
