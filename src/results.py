@@ -10,7 +10,10 @@ VERSIONS: dict[str, str] = {
     "yahpo_gym": version("yahpo_gym"),
     "ConfigSpace": version("ConfigSpace"),
     "numpy": version("numpy"),
-    "onnxruntime": version("onnxruntime")
+    "onnxruntime": version("onnxruntime"),
+    "optuna": version("optuna"),
+    "smac": version("smac"),
+    "pyrfr": version("pyrfr"),
 }
 
 def result_path(out_dir: Path, task: Task, optimizer: str, seed: int) -> Path:
