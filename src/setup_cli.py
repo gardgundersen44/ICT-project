@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 from optimizers.random_search import RandomSearch
 from optimizers.optuna_ff import OptunaFF
-from optimizers.smac_hpo import SMACHPO
+from optimizers.smac_ff import SMACHFF
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -13,7 +13,7 @@ DATA_DIR = PROJECT_ROOT.parent / "yahpo_data"
 OPTIMIZERS = {
     "rnd": RandomSearch,
     "optuna-FF": OptunaFF,
-    "smac-FF": SMACHPO
+    "smac-FF": SMACHFF
 }
 
 def non_negative(seed):

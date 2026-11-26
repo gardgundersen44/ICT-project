@@ -6,6 +6,7 @@ from yahpo_gym import list_scenarios, BenchmarkSet
 from ConfigSpace.hyperparameters import Constant
 from src.errors import SuiteError
 from src.objectives import resolve_objectives, Column
+from src.fidelity import resolve_fidelity
 
 @dataclass(frozen=True)
 class Task:
@@ -17,6 +18,7 @@ class Task:
 class ScenarioSpec:
     name: str
     fidelity_params: tuple[str, ...]
+    fidelity_param: str # the chosen fidelity parameter.
     metrics: tuple[Column, ...]
     dim: int
     budget: float
@@ -89,6 +91,7 @@ def check_scenario(name: str, data_path: Path, acceptable_scenarios: list[str]) 
 
 def make_spec(name: str, bench: BenchmarkSet, objectives: list[str], instance: str, budget_size: float | None) -> ScenarioSpec:
     fidelity_params = tuple(bench.get_fidelity_space().get_hyperparameter_names())
+    fidelity_param = resolve_fidelity(name, list(fidelity_params))
     metrics = resolve_objectives(name, objectives, bench.config.y_names)
 
     # set_instance turns the instance parameter into a Constant, skip this in the count of dim.
@@ -100,6 +103,7 @@ def make_spec(name: str, bench: BenchmarkSet, objectives: list[str], instance: s
     return ScenarioSpec(
         name=name,
         fidelity_params=fidelity_params,
+        fidelity_param=fidelity_param,
         metrics=metrics,
         dim=dim,
         budget=budget

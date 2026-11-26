@@ -52,7 +52,7 @@ def run_suite(suite: Suite, args) -> None:
 
                     evaluator = Evaluator(bench, task, spec)
                     OPTIMIZERS[opt]().optimize(evaluator, seed)
-                    write_result(path, build_meta(task, spec, opt, seed), evaluator.archive)
+                    write_result(path, build_meta(task, spec, opt, seed, evaluator), evaluator.archive)
 
 if __name__ == "__main__":
     run()

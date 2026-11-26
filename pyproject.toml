@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = "==3.11.*"
 dependencies = [
     "autorank>=1.3.0",
+    "dehb==0.1.2",
     "matplotlib>=3.11.2",
     "optuna==5.0.*",
     "pandas>=3.0.6",
@@ -12,6 +13,7 @@ dependencies = [
     "seaborn>=0.13.2",
     "smac==2.1.0",
     "swig>=4.5.1",
+    "syne-tune==0.13.0",
     "yahpo-gym==1.0.2",
 ]
 
@@ -22,6 +24,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+markers = ["slow: long-running tests"]
+addopts = "-m 'not slow'"
 pythonpath = ["."]
 
 [tool.uv]
