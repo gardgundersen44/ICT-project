@@ -6,6 +6,7 @@ from optimizers.optuna_space import sample_config
 class OptunaFF:
     single_objective = True
     multi_objective = False
+    multi_fidelity = False
 
     def optimize(self, evaluator: Evaluator, seed: int) -> None:
         # Settings are configured to match YAHPO Gym's version. 
@@ -17,7 +18,7 @@ class OptunaFF:
         )
         study = optuna.create_study(direction="minimize", sampler=sampler)
         space = evaluator.space(seed)
-        while evaluator.remaining >= 1:
+        while evaluator.can_afford():
             trial = study.ask()
             config = sample_config(trial, space)
             values = evaluator.evaluate(config)

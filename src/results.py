@@ -1,9 +1,11 @@
 from pathlib import Path
 import json
-from src.suite import Task, ScenarioSpec
 from dataclasses import asdict
 import platform
 from importlib.metadata import version
+
+from src.suite import Task, ScenarioSpec
+from src.evaluator import Evaluator, COST_RULE, FIDELITY_ROUNDING
 
 VERSIONS: dict[str, str] = {
     "python": platform.python_version(),
@@ -14,6 +16,8 @@ VERSIONS: dict[str, str] = {
     "optuna": version("optuna"),
     "smac": version("smac"),
     "pyrfr": version("pyrfr"),
+    "syne-tune": version("syne-tune"),
+    "dehb": version("dehb")
 }
 
 def result_path(out_dir: Path, task: Task, optimizer: str, seed: int) -> Path:
@@ -34,7 +38,7 @@ def write_result(path: Path, meta: dict, archive: list[dict]) -> None:
         raise
     tmp.replace(path)
 
-def build_meta(task: Task, spec: ScenarioSpec, optimizer: str, seed: int) -> dict:
+def build_meta(task: Task, spec: ScenarioSpec, optimizer: str, seed: int, evaluator: Evaluator) -> dict:
     return {
         "scenario": task.scenario,
         "instance": task.instance,
@@ -44,5 +48,10 @@ def build_meta(task: Task, spec: ScenarioSpec, optimizer: str, seed: int) -> dic
         "dim": spec.dim,
         "metrics": [asdict(c) for c in spec.metrics],
         "fidelity_params": spec.fidelity_params,
+        "fidelity_param": spec.fidelity_param,
+        "z_min": evaluator.z_min,
+        "z_max": evaluator.z_max,
+        "cost_rule": COST_RULE,
+        "fidelity_rounding": FIDELITY_ROUNDING,
         "versions": VERSIONS
     }

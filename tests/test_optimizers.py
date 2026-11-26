@@ -2,14 +2,25 @@
 
 Every registered optimizer is tested automatically: registering a new one
 is enough to put it under these tests. Tests are selected per optimizer by
-its ``single_objective`` / ``multi_objective`` class attributes.
+its class attributes:
+
+- ``single_objective`` / ``multi_objective``: which objective counts it supports;
+- ``multi_fidelity``: whether it passes a ``fidelity`` to ``evaluate``;
+- ``supports_conditionals`` (optional, default ``True``): whether it can
+  search a conditional space. Optimizers that cannot (e.g. Syne Tune's
+  BOHB this semester) are tested on a flat space instead.
 
 Sections
 --------
 1. A fake evaluator (no YAHPO): same interface the optimizers use.
 2. Contract tests, parametrized over the registry.
-3. Optimizer-specific tests (behaviour unique to one method).
-4. One YAHPO smoke test per optimizer (skipped without data).
+3. Multi-fidelity contract tests.
+4. Optimizer-specific tests (behaviour unique to one method).
+5. One YAHPO smoke test per optimizer (skipped without data).
+
+Slow tests are marked ``@pytest.mark.slow`` and deselected by default
+(see ``[tool.pytest.ini_options]`` in ``pyproject.toml``); run them with
+``pytest -m slow``, or everything with ``pytest -m ""``.
 """
 
 import math
@@ -27,19 +38,34 @@ from ConfigSpace.hyperparameters import (
     UniformIntegerHyperparameter,
 )
 
-from src.evaluator import BudgetExhausted
+from src.evaluator import BUDGET_TOL, BudgetExhausted
 from src.setup_cli import OPTIMIZERS
 
 SINGLE = [name for name, cls in OPTIMIZERS.items() if cls.single_objective]
 MULTI = [name for name, cls in OPTIMIZERS.items() if cls.multi_objective]
+MF = [name for name, cls in OPTIMIZERS.items() if cls.multi_fidelity]
+FF = [name for name, cls in OPTIMIZERS.items() if not cls.multi_fidelity]
 
 INSTANCE = "42"
 BUDGET = 30
 
-# Registry keys used by the optimizer-specific tests (section 3).
+# Fake fidelity, shaped like lcbench's epoch.
+FIDELITY = "epoch"
+Z_MIN, Z_MAX = 1, 52
+# Hyperband rungs for z_max = 52, eta = 3, rounded: 52 * 3**-k → {2, 6, 17, 52}.
+RUNGS = {2, 6, 17, 52}
+# Low fidelity looks worse by up to this much, so rankings are preserved.
+FIDELITY_BIAS = 0.5
+
+# Registry keys used by the optimizer-specific tests (section 4).
 RANDOM_NAME = "rnd"
 OPTUNA_FF_NAME = "optuna-FF"
 SMAC_FF_NAME = "smac-FF"
+
+
+def conditional(name: str) -> bool:
+    """Whether optimizer ``name`` is tested on the conditional space."""
+    return getattr(OPTIMIZERS[name], "supports_conditionals", True)
 
 
 # --------------------------------------------------------------------------
@@ -74,6 +100,25 @@ def make_space(seed: int | None = None) -> ConfigurationSpace:
     return cs
 
 
+def make_flat_space(seed: int | None = None) -> ConfigurationSpace:
+    """Unconditional space with the same type mixture as lcbench and more.
+
+    ``learner`` is a constant ``"a"``, so ``objectives`` takes the
+    ``a`` branch; ``a.kind`` and ``a.lr`` are inert but exercise the
+    categorical and log-float conversions.
+    """
+    cs = ConfigurationSpace(seed=seed)
+    cs.add_hyperparameters([
+        Constant("learner", "a"),
+        Constant("task_id", INSTANCE),
+        UniformFloatHyperparameter("a.x", 0.0, 1.0),
+        UniformIntegerHyperparameter("a.k", 1, 10),
+        UniformFloatHyperparameter("a.lr", 1e-4, 1e-1, log=True),
+        CategoricalHyperparameter("a.kind", ["p", "q"]),
+    ])
+    return cs
+
+
 def objectives(config: dict[str, Any]) -> tuple[float, float]:
     """Two cheap, conflicting objectives to minimize.
 
@@ -93,16 +138,26 @@ def objectives(config: dict[str, Any]) -> tuple[float, float]:
 class FakeEvaluator:
     """Stand-in for ``src.evaluator.Evaluator`` with no YAHPO dependency.
 
-    Exposes the four members optimizers may use (``remaining``,
-    ``evaluate``, ``space``, ``archive``) with the same semantics: cost 1
-    per call, ``BudgetExhausted`` past the budget, an instance check on the
-    constant, and minimization-oriented return values.
+    Same public interface and semantics as the real one: an integer
+    fidelity ``epoch`` in [1, 52], rounding half to even, cost ``z / 52``
+    per call, ``can_afford``, ``BudgetExhausted`` at the first overshoot
+    (and on every call after it), an instance check on the constant, and
+    minimization-oriented return values.
     """
 
-    def __init__(self, budget: int = BUDGET, n_objectives: int = 1) -> None:
+    fidelity_name = FIDELITY
+    z_min = Z_MIN
+    z_max = Z_MAX
+    fidelity_is_int = True
+
+    def __init__(self, budget: float = BUDGET, n_objectives: int = 1,
+                 conditional: bool = True) -> None:
         self.budget = budget
         self.n_objectives = n_objectives
+        self.conditional = conditional
+        self.fixed_fidelity: dict[str, Any] = {}
         self.spent = 0.0
+        self.exhausted = False
         self.archive: list[dict[str, Any]] = []
 
     @property
@@ -110,18 +165,44 @@ class FakeEvaluator:
         return self.budget - self.spent
 
     def space(self, seed: int) -> ConfigurationSpace:
-        return make_space(seed)
+        return make_space(seed) if self.conditional else make_flat_space(seed)
 
-    def evaluate(self, config: dict[str, Any]) -> tuple[float, ...]:
+    def _resolve(self, fidelity: float | None) -> tuple[int, float]:
+        if fidelity is None:
+            z = Z_MAX
+        else:
+            if not math.isfinite(fidelity):
+                raise ValueError(f"Fidelity must be finite, got {fidelity!r}.")
+            z = int(round(fidelity))
+            if not Z_MIN <= z <= Z_MAX:
+                raise ValueError(f"Fidelity {fidelity!r} resolved to {z} is out of bounds.")
+        return z, z / Z_MAX
+
+    def can_afford(self, fidelity: float | None = None) -> bool:
+        if self.exhausted:
+            return False
+        _, cost = self._resolve(fidelity)
+        return self.spent + cost <= self.budget + BUDGET_TOL
+
+    def evaluate(self, config: dict[str, Any], fidelity: float | None = None) -> tuple[float, ...]:
+        if self.exhausted:
+            raise BudgetExhausted("Budget already exhausted.")
         if config.get("task_id") != INSTANCE:
             raise ValueError(f"wrong instance: {config.get('task_id')!r}")
-        if self.spent + 1.0 > self.budget + 1e-9:
+        if FIDELITY in config:
+            raise ValueError(f"Config contains fidelity parameter(s) {[FIDELITY]}")
+        z, cost = self._resolve(fidelity)
+        if not self.can_afford(fidelity):
+            self.exhausted = True
             raise BudgetExhausted("budget exhausted")
-        values = objectives(config)[: self.n_objectives]
-        self.spent += 1.0
+        f = objectives(config)[: self.n_objectives]
+        # Lower fidelity is uniformly worse on the first objective: rank-preserving.
+        values = (f[0] + FIDELITY_BIAS * (1 - z / Z_MAX), *f[1:])
+        self.spent += cost
         self.archive.append({
             "index": len(self.archive),
-            "cost": 1.0,
+            "fidelity": z,
+            "cost": cost,
             "spent": self.spent,
             "config": dict(config),
             "values": values,
@@ -129,16 +210,30 @@ class FakeEvaluator:
         return values
 
 
-def run(name: str, seed: int = 0, budget: int = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
+def run(name: str, seed: int = 0, budget: float = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
     """Run one fresh optimizer of registry entry ``name`` on a fake evaluator."""
-    evaluator = FakeEvaluator(budget=budget, n_objectives=n_objectives)
+    evaluator = FakeEvaluator(budget=budget, n_objectives=n_objectives,
+                              conditional=conditional(name))
     OPTIMIZERS[name]().optimize(evaluator, seed)
     return evaluator
+
+
+def assert_budget_used(name: str, evaluator: FakeEvaluator, budget: float) -> None:
+    """Full-fidelity: exactly ``budget`` calls. Multi-fidelity: less than one
+    full evaluation left over, and never overrun."""
+    assert evaluator.remaining >= -BUDGET_TOL
+    if OPTIMIZERS[name].multi_fidelity:
+        assert evaluator.remaining < 1.0
+    else:
+        assert len(evaluator.archive) == budget
+        assert evaluator.remaining == pytest.approx(0.0, abs=BUDGET_TOL)
 
 
 # Each (optimizer, number of objectives) combination it claims to support.
 CASES = [(name, 1) for name in SINGLE] + [(name, 2) for name in MULTI]
 CASE_IDS = [f"{name}-{k}obj" for name, k in CASES]
+COND_CASES = [(n, k) for n, k in CASES if conditional(n)]
+COND_IDS = [f"{n}-{k}obj" for n, k in COND_CASES]
 
 
 # --------------------------------------------------------------------------
@@ -147,39 +242,39 @@ CASE_IDS = [f"{name}-{k}obj" for name, k in CASES]
 
 @pytest.mark.parametrize("name", list(OPTIMIZERS))
 def test_flags(name: str) -> None:
-    """Objective-count flags are booleans and at least one is true."""
+    """Capability flags are booleans and at least one objective flag is true."""
     cls = OPTIMIZERS[name]
     assert isinstance(cls.single_objective, bool)
     assert isinstance(cls.multi_objective, bool)
+    assert isinstance(cls.multi_fidelity, bool)
+    assert isinstance(getattr(cls, "supports_conditionals", True), bool)
     assert cls.single_objective or cls.multi_objective
 
 
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
-def test_spends_exact_budget(name: str, n_obj: int) -> None:
-    """Uses the whole budget and never overruns it."""
-    evaluator = run(name, n_objectives=n_obj)
-    assert len(evaluator.archive) == BUDGET
-    assert evaluator.remaining == 0
+def test_spends_budget(name: str, n_obj: int) -> None:
+    """Uses the budget up and never overruns it."""
+    assert_budget_used(name, run(name, n_objectives=n_obj), BUDGET)
 
 
 @pytest.mark.parametrize("name", SINGLE)
 @pytest.mark.parametrize("budget", [1, 3, 7])
 def test_small_budgets(name: str, budget: int) -> None:
-    """Budgets below a model-based optimizer's startup phase still work."""
-    assert len(run(name, budget=budget).archive) == budget
+    """Budgets below a startup phase or a first Hyperband bracket still work."""
+    assert_budget_used(name, run(name, budget=budget), budget)
 
 
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
 def test_returns_nothing(name: str, n_obj: int) -> None:
     """Results live in the evaluator's archive, not in a return value."""
-    evaluator = FakeEvaluator(n_objectives=n_obj)
+    evaluator = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
     assert OPTIMIZERS[name]().optimize(evaluator, 0) is None
 
 
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
 def test_configs_are_valid(name: str, n_obj: int) -> None:
-    """Every proposed config is valid in the conditional space."""
-    space = make_space()
+    """Every proposed config is valid in the space it was given."""
+    space = make_space() if conditional(name) else make_flat_space()
     for entry in run(name, n_objectives=n_obj).archive:
         space.check_configuration(Configuration(space, values=entry["config"]))
 
@@ -208,22 +303,68 @@ def test_fresh_instance_per_run(name: str, n_obj: int) -> None:
     keeps state on ``self`` would silently break if that ever changed.
     """
     optimizer = OPTIMIZERS[name]()
-    first = FakeEvaluator(n_objectives=n_obj)
+    first = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
     optimizer.optimize(first, 5)
-    second = FakeEvaluator(n_objectives=n_obj)
+    second = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
     optimizer.optimize(second, 5)
     assert first.archive == second.archive
 
 
-@pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
+@pytest.mark.parametrize(("name", "n_obj"), COND_CASES, ids=COND_IDS)
 def test_explores_both_branches(name: str, n_obj: int) -> None:
     """The top-level categorical is not stuck on one value."""
     learners = {e["config"]["learner"] for e in run(name, n_objectives=n_obj).archive}
     assert learners == {"a", "b"}
 
 
+@pytest.mark.parametrize("name", FF)
+def test_full_fidelity_optimizers_use_full_fidelity(name: str) -> None:
+    """Full-fidelity optimizers never pass a fidelity: every call is epoch 52, cost 1."""
+    archive = run(name).archive
+    assert {e["fidelity"] for e in archive} == {Z_MAX}
+    assert {e["cost"] for e in archive} == {1.0}
+
+
 # --------------------------------------------------------------------------
-# 3. Optimizer-specific tests
+# 3. Multi-fidelity contract tests
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", MF)
+def test_mf_runs_until_exhausted(name: str) -> None:
+    """The wrapper keeps going until the evaluator refuses a call."""
+    assert run(name).exhausted
+
+
+@pytest.mark.parametrize("name", MF)
+def test_mf_uses_low_fidelities(name: str) -> None:
+    """A multi-fidelity method must actually evaluate below z_max."""
+    assert min(e["fidelity"] for e in run(name).archive) < Z_MAX
+
+
+@pytest.mark.parametrize("name", MF)
+def test_mf_reaches_full_fidelity(name: str) -> None:
+    """Budget 30 is several brackets: some configs must be promoted to 52."""
+    assert Z_MAX in {e["fidelity"] for e in run(name).archive}
+
+
+@pytest.mark.parametrize("name", MF)
+def test_mf_fidelities_on_shared_rungs(name: str) -> None:
+    """All methods use the same eta = 3 rungs counted down from z_max.
+
+    Libraries that count up from the minimum (e.g. 1, 3, 9, 27, 52) fail
+    here; their rung levels must be set to match.
+    """
+    assert {e["fidelity"] for e in run(name).archive} <= RUNGS
+
+
+@pytest.mark.parametrize("name", MF)
+def test_mf_more_evaluations_than_full_budget(name: str) -> None:
+    """Cheap low-fidelity calls let a multi-fidelity method make more calls."""
+    assert len(run(name).archive) > BUDGET
+
+
+# --------------------------------------------------------------------------
+# 4. Optimizer-specific tests
 # --------------------------------------------------------------------------
 
 def _best(name: str, seed: int, budget: int) -> float:
@@ -255,6 +396,7 @@ def test_optuna_ff_concentrates_after_startup() -> None:
     assert sum(late) / len(late) < sum(early) / len(early)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(SMAC_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
                     reason="registry names differ")
 def test_smac_ff_beats_random_on_smooth_objective() -> None:
@@ -262,7 +404,8 @@ def test_smac_ff_beats_random_on_smooth_objective() -> None:
 
     Budget 40 means floor(0.25 * 40) = 10 Sobol points, then 30 model-based
     proposals. Fewer seeds than the optuna test: SMAC refits its forest
-    after every evaluation, which is slow.
+    after every evaluation, which is slow. Marked slow: deselected by
+    default, run with ``pytest -m slow``.
     """
     seeds = range(5)
     smac = sum(_best(SMAC_FF_NAME, s, 40) for s in seeds) / len(seeds)
@@ -291,7 +434,7 @@ def test_smac_ff_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 # --------------------------------------------------------------------------
-# 4. YAHPO smoke test (skipped without data)
+# 5. YAHPO smoke test (skipped without data)
 # --------------------------------------------------------------------------
 
 DATA_PATH = Path(os.environ.get("STRATA_DATA_PATH", "../yahpo_data"))
@@ -327,5 +470,5 @@ def test_yahpo_smoke(name: str, tmp_path: Path) -> None:
 
     OPTIMIZERS[name]().optimize(evaluator, 0)
 
-    assert len(evaluator.archive) == 8
+    assert_budget_used(name, evaluator, 8)
     assert all(len(entry["values"]) == 1 for entry in evaluator.archive)
