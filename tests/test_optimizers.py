@@ -112,6 +112,7 @@ def make_flat_space(seed: int | None = None) -> ConfigurationSpace:
         Constant("learner", "a"),
         Constant("task_id", INSTANCE),
         UniformFloatHyperparameter("a.x", 0.0, 1.0),
+        UniformIntegerHyperparameter("a.units", 64, 1024, log=True),
         UniformIntegerHyperparameter("a.k", 1, 10),
         UniformFloatHyperparameter("a.lr", 1e-4, 1e-1, log=True),
         CategoricalHyperparameter("a.kind", ["p", "q"]),

@@ -3,7 +3,11 @@ import math
 from pathlib import Path
 from optimizers.random_search import RandomSearch
 from optimizers.optuna_ff import OptunaFF
-from optimizers.smac_ff import SMACHFF
+from optimizers.smac_ff import SMACFF
+from optimizers.smac_mf import SMACHyperband, SMACHB
+from optimizers.optuna_tpe import OptunaTPE
+from optimizers.dehb_mf import DEHBOptimizer
+from optimizers.synetune_bohb import SynetuneBOHB
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -13,7 +17,12 @@ DATA_DIR = PROJECT_ROOT.parent / "yahpo_data"
 OPTIMIZERS = {
     "rnd": RandomSearch,
     "optuna-FF": OptunaFF,
-    "smac-FF": SMACHFF
+    "smac-FF": SMACFF,
+    "hyperband": SMACHyperband,
+    "smac-HB": SMACHB,
+    "optuna-TPE": OptunaTPE,
+    "dehb": DEHBOptimizer,
+    "bohb": SynetuneBOHB
 }
 
 def non_negative(seed):
