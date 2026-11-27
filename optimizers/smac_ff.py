@@ -12,7 +12,7 @@ def _not_called(config: Configuration, seed: int = 0) -> float:
     """Placeholder target function; evaluations go through the Evaluator."""
     raise RuntimeError("SMAC must be driven via ask/tell, not optimize().")
 
-class SMACHFF:
+class SMACFF:
     single_objective = True
     multi_objective = False
     multi_fidelity = False
@@ -48,7 +48,6 @@ class SMACHFF:
 
             while evaluator.can_afford():
                 info = smac.ask()
-                values = evaluator.evaluate(dict(info.config))
-                assert len(values) == 1
-                smac.tell(info, TrialValue(cost=values[0]))
+                (loss,) = evaluator.evaluate(dict(info.config))
+                smac.tell(info, TrialValue(cost=loss))
 

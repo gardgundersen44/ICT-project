@@ -84,3 +84,14 @@ def test_table_covers_all_families() -> None:
     """Every family in SCENARIOS has an entry, so no scenario fails at level 3."""
     families = {s.split("_")[0] for s in SCENARIOS}
     assert families <= set(CHOSEN_FIDELITY)
+    
+from optimizers._fidelity import compute_rungs
+
+@pytest.mark.parametrize(("z_min", "z_max", "expected"), [
+    (1, 52, [52 / 27, 52 / 9, 52 / 3, 52]),
+    (0.03, 1.0, [1 / 27, 1 / 9, 1 / 3, 1.0]),
+    (1, 27, [1, 3, 9, 27]),        # exact power of eta: lowest rung kept
+    (20, 52, [52]),                # range narrower than eta: one rung
+])
+def test_compute_rungs(z_min: float, z_max: float, expected: list[float]) -> None:
+    assert compute_rungs(z_min, z_max, 3) == pytest.approx(expected)
