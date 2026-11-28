@@ -79,7 +79,10 @@ def validate_args(args, parser):
     if args.overwrite:
         out = args.out_path.resolve()
         if out == PROJECT_ROOT or out in PROJECT_ROOT.parents:
-            parser.error(f"refusing to overwrite {args.out_path}: it contains the project")
+            parser.error(f"refusing to overwrite {args.out_path}: it contains the project.")
+            
+    if args.workers < 1:
+        parser.error("--workers must be at least 1.")
 
     if not args.data_path.is_dir():
         parser.error("Could not find the YAHPO-Gym data folder.")
@@ -118,5 +121,6 @@ def setup_parser():
     parser.add_argument("--data-path", type=Path, default=DATA_DIR, help="The path to the YAHPO Gym scenarios and surrogates (yahpo_gym directory).")
     group_rerun.add_argument("--overwrite", action="store_true", help="If true, overwrites any previous results.")
     group_rerun.add_argument("--resume", action="store_true", help="If true, skip runs whose results already exist.")
-
+    parser.add_argument("--workers", type=int, default=1, help="Number of workers for parallelism.")
+    
     return parser

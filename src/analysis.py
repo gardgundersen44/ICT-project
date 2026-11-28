@@ -7,6 +7,8 @@ import numpy as np
 KEYS = ["scenario", "instance", "optimizer", "seed"]
 GROUP_INSTANCE = ["optimizer", "frac"]
 GROUP_SEED = ["scenario", "instance", "optimizer", "frac"]
+GRID_COLUMNS = ["incumbent", "incumbent_raw", "regret"]
+SPENT_TOL = 1e-9
 
 def load_runs(run_dir: Path) -> pd.DataFrame:
     files = sorted(run_dir.rglob("seed_*.json"))
@@ -22,8 +24,16 @@ def load_runs(run_dir: Path) -> pd.DataFrame:
         
         if len(meta["metrics"]) != 1:
             raise ValueError(f"{file}: expected a single objective, got {len(meta['metrics'])}.")
-        if len(archive) != meta["budget"]:
-            raise ValueError(f"{file}: {len(archive)} evaluations, budget {meta['budget']}.")
+       
+        if not archive:
+            raise ValueError(f"{file}: empty archive.")
+        spent = archive[-1]["spent"]
+        left = meta["budget"] - spent
+        if left < -1e-9:
+            raise ValueError(f"{file}: spent {spent:.6f} exceeds budget {meta['budget']}.")
+        if left >= 1 - 1e-9:
+            raise ValueError(f"{file}: {left:.4f} of budget {meta['budget']} left unused.")
+            
         if [entry["index"] for entry in archive] != list(range(len(archive))):
             raise ValueError(f"{file}: archive indices are not 0..{len(archive) - 1}.")
         
@@ -35,12 +45,14 @@ def load_runs(run_dir: Path) -> pd.DataFrame:
                 "optimizer": meta["optimizer"],
                 "seed": int(meta["seed"]),
                 "budget": meta["budget"],
+                "z_max": meta.get("z_max"),
                 "t": entry["index"] + 1,
+                "fidelity": entry.get("fidelity"),
                 "cost": float(entry["cost"]),
                 "spent": float(entry["spent"]),
                 "value": float(entry["values"][0]),
                 "metric": metric["name"],
-                "minimize": bool(metric["minimize"])
+                "minimize": bool(metric["minimize"]),
             })
     df = pd.DataFrame(rows)
     check_unique_runs(df)
@@ -89,8 +101,39 @@ def check_complete(df: pd.DataFrame) -> None:
     if problems:
         raise ValueError("Incomplete experiment:\n  " + "\n  ".join(problems))
 
+def to_grid(traces: pd.DataFrame) -> pd.DataFrame:
+    """Map each run's incumbent to a common budget grid b = k/B for k = 1, 2, ..., B"""
+    cols = [c for c in GRID_COLUMNS if c in traces.columns]
+    blocks = []
+    for key, run in traces.sort_values([*KEYS, "t"]).groupby(KEYS, sort=True):
+        budget = run["budget"].iloc[0]
+        if float(budget) != int(budget):
+            raise ValueError(f"{dict(zip(KEYS, key))}: grid needs an integer budget, got {budget}.")
+        points = np.arange(1, int(budget) + 1)
+        last = np.searchsorted(run["spent"].to_numpy(), points + SPENT_TOL, side="right") - 1
+        block = pd.DataFrame({k: [v] * len(points) for k, v in zip(KEYS, key)})
+        block["budget"] = budget
+        block["frac"] = points / budget
+        for col in cols:
+            values = run[col].to_numpy()
+            block[col] = np.where(last >= 0, values[np.maximum(last, 0)], np.nan)
+        blocks.append(block)
+    return pd.concat(blocks, ignore_index=True)
+
+def best_below_top(df: pd.DataFrame) -> pd.DataFrame:
+    """Per run: is the best value over all fidelities better than the best at z_max?"""
+    df = df.copy()
+    df["loss"] = np.where(df["minimize"], df["value"], -df["value"])
+    top = df["fidelity"].isna() | (df["fidelity"] == df["z_max"])
+    out = pd.DataFrame({
+        "best_all": df.groupby(KEYS)["loss"].min(),
+        "best_top": df[top].groupby(KEYS)["loss"].min(),
+    })
+    out["gap"] = out["best_top"] - out["best_all"]
+    out["below_top"] = out["best_top"].isna() | (out["gap"] > 0)
+    return out.reset_index()
+
 def incumbent_traces(df: pd.DataFrame) -> pd.DataFrame:
-    # TODO: adapt the function for multi-fidelity.
     df = df.sort_values([*KEYS, "t"]).copy()
     df["loss"] = np.where(df["minimize"], df["value"], -df["value"])
     df["incumbent"] = df.groupby(KEYS)["loss"].cummin()
@@ -99,7 +142,6 @@ def incumbent_traces(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def normalized_regret(traces: pd.DataFrame) -> pd.DataFrame:
-    # TODO: adapt the function for multi-fidelity.
     traces = traces.copy()
     by_instance = traces.groupby(["scenario", "instance"])["loss"]
     best = by_instance.transform("min")
@@ -114,7 +156,6 @@ def normalized_regret(traces: pd.DataFrame) -> pd.DataFrame:
     return traces
 
 def instance_ranks(traces: pd.DataFrame) -> pd.DataFrame:
-    # TODO: adapt the function for multi-fidelity.
     seed_mean = traces.groupby(["scenario", "instance", "optimizer", "frac"])["incumbent"].mean()
     ranks = seed_mean.groupby(level=["scenario", "instance", "frac"]).rank(method="average")
     return ranks.rename("rank").reset_index()

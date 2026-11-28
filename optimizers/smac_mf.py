@@ -2,6 +2,7 @@
 import tempfile
 from pathlib import Path
 import math
+from typing import Any
 
 from smac import HyperbandFacade, MultiFidelityFacade, Scenario
 from smac.runhistory.dataclasses import TrialValue
@@ -25,15 +26,28 @@ class _SMACMultiFidelity:
     deterministic = True
 
     @property
-    def settings(self) -> dict:
-        return {"eta": self.eta, "deterministic": self.deterministic}
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+            
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
+        return {
+            "facade": self.facade.__name__,
+            "eta": self.eta, 
+            "deterministic": self.deterministic,
+        }
 
-    def _facade_kwargs(self, scenario: Scenario) -> dict:
+    def _facade_kwargs(self, scenario: Scenario) -> dict[str, Any]:
          return {}
     
     def optimize(self, evaluator: Evaluator, seed: int) -> None:
         space = evaluator.space(seed)
-        z_low = compute_rungs(evaluator.z_min, evaluator.z_max, self.eta)
+        rungs = compute_rungs(evaluator.z_min, evaluator.z_max, self.eta)
+        z_low = rungs[0]
         n_trials = math.ceil(evaluator.budget * evaluator.z_max / z_low)
 
          # Use temporary directory to store logs from SMAC, as SMAC always writes run logs.
@@ -70,14 +84,27 @@ class SMACHyperband(_SMACMultiFidelity):
      facade = HyperbandFacade
 
 class SMACHB(_SMACMultiFidelity):
-     facade = MultiFidelityFacade
+    facade = MultiFidelityFacade
 
-     @property
-     def settings(self) -> dict:
-          return {**super().settings, "retrain_after": self.retrain_after, "n_init": self.n_init}
+    @property
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+                    
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
+        return {
+            **super().settings, 
+            "retrain_after": self.retrain_after, 
+            "initial_design": "random",
+            "n_init_per_hp": self.n_init
+        }
 
-     def _facade_kwargs(self, scenario: Scenario) -> dict:
-          return {
-               "config_selector": MultiFidelityFacade.get_config_selector(scenario, retrain_after=self.retrain_after),
-               "initial_design": MultiFidelityFacade.get_initial_design(scenario, n_configs=self.n_init)
-          }
+    def _facade_kwargs(self, scenario: Scenario) -> dict[str, Any]:
+        return {
+            "config_selector": MultiFidelityFacade.get_config_selector(scenario, retrain_after=self.retrain_after),
+            "initial_design": MultiFidelityFacade.get_initial_design(scenario, n_configs_per_hyperparamter=self.n_init)
+        }

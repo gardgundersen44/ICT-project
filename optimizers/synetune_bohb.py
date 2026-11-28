@@ -1,6 +1,7 @@
 from datetime import datetime
 import contextlib
 import io
+from typing import Any
 
 # Syne Tune prints notices about optional extras (AWS, GP searchers) on import;
 # BOHB needs neither, so discard that output.
@@ -8,8 +9,6 @@ with contextlib.redirect_stdout(io.StringIO()):
     from syne_tune.backend.trial_status import Trial
     from syne_tune.optimizer.schedulers.synchronous.hyperband import SynchronousHyperbandScheduler
 
-from syne_tune.backend.trial_status import Trial
-from syne_tune.optimizer.schedulers.synchronous.hyperband import SynchronousHyperbandScheduler
 from syne_tune.optimizer.scheduler import SchedulerDecision
 
 from optimizers._fidelity import compute_rungs, hyperband_brackets
@@ -37,13 +36,30 @@ class SynetuneBOHB:
     num_candidates = 64
     random_fraction = 1 / 3      # HpBandSter's value (Syne Tune's default is 0.33)
     bandwidth_factor = 3
+    scheduler = "SynchronousHyperbandScheduler"
+    searcher = "kde"
+    brackets = "Li et al. (explicit bracket_rungs)"
+    points_to_evaluate = ()
+    encoding = "unit cube (ConfigSpace vector)"
     
     @property
-    def settings(self) -> dict:
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
         return {
+            "scheduler": self.scheduler,
+            "searcher": self.searcher,
+            "brackets": self.brackets,
+            "points_to_evaluate": list(self.points_to_evaluate),
+            "encoding": self.encoding,
             "eta": self.eta,
-            "searcher": "kde",
-            **self._search_options()
+            **self._search_options(),
         }
         
     def _search_options(self) -> dict:
@@ -66,9 +82,9 @@ class SynetuneBOHB:
             bracket_rungs=hyperband_brackets(rungs=rungs, eta=self.eta),
             metric=METRIC,
             mode="min",
-            searcher="kde",
+            searcher=self.searcher,
             search_options={**self._search_options(), "debug_log": False},
-            points_to_evaluate=[],
+            points_to_evaluate=self.points_to_evaluate,
             random_seed=seed,
             resource_attr=RESOURCE,
             max_resource_attr=MAX_RESOURCE,

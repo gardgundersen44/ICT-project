@@ -1,3 +1,5 @@
+from typing import Any
+
 import optuna
 
 from src.evaluator import Evaluator
@@ -8,14 +10,25 @@ class OptunaFF:
     multi_objective = False
     multi_fidelity = False
     n_startup_trials = 5
+    multivariate = False
+    constant_liar = False
     
     @property
-    def settings(self) -> dict:
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
         return {
-            "sampler": "TPE",
+            "sampler": "TPESampler",
             "n_startup_trials": self.n_startup_trials,
-            "multivariate": False,
-            "constant_liar": False
+            "multivariate": self.multivariate,
+            "constant_liar": self.constant_liar,
+            "pruner": None
         }
 
     def optimize(self, evaluator: Evaluator, seed: int) -> None:
@@ -25,8 +38,8 @@ class OptunaFF:
         sampler = optuna.samplers.TPESampler(
             seed=seed,
             n_startup_trials=self.n_startup_trials,
-            multivariate=False,
-            constant_liar=False
+            multivariate=self.multivariate,
+            constant_liar=self.constant_liar
         )
         study = optuna.create_study(direction="minimize", sampler=sampler)
         space = evaluator.space(seed=seed)

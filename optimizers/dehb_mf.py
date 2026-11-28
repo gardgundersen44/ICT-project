@@ -1,4 +1,5 @@
 import tempfile
+from typing import Any
 
 from dehb import DEHB
 
@@ -13,14 +14,24 @@ class DEHBOptimizer:
     mutation_factor = 0.5
     crossover_prob = 0.5
     strategy = "rand1_bin"
+    n_workers = 1
     
     @property
-    def settings(self) -> dict:
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
         return {
             "eta": self.eta,
             "mutation_factor": self.mutation_factor,
             "crossover_prob": self.crossover_prob,
-            "strategy": self.strategy
+            "strategy": self.strategy,
+            "n_workers": self.n_workers
         }
         
     def optimize(self, evaluator: Evaluator, seed: int) -> None:
@@ -36,7 +47,7 @@ class DEHBOptimizer:
                 crossover_prob=self.crossover_prob,
                 strategy=self.strategy,
                 seed=seed,
-                n_workers=1,
+                n_workers=self.n_workers,
                 output_path=tmp,
                 save_freq="end",          # never reached in ask/tell: no checkpoints written
                 log_level="WARNING",

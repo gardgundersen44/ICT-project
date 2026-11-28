@@ -3,6 +3,7 @@ import json
 from dataclasses import asdict
 import platform
 from importlib.metadata import version
+from typing import Any
 
 from src.suite import Task, ScenarioSpec
 from src.evaluator import Evaluator, COST_RULE, FIDELITY_ROUNDING
@@ -38,7 +39,40 @@ def write_result(path: Path, meta: dict, archive: list[dict]) -> None:
         raise
     tmp.replace(path)
 
-def build_meta(task: Task, spec: ScenarioSpec, optimizer: str, seed: int, evaluator: Evaluator) -> dict:
+def build_meta(
+    task: Task, 
+    spec: ScenarioSpec, 
+    optimizer: str, 
+    seed: int, 
+    evaluator: Evaluator,
+    wall_time_s: float,
+    optimizer_settings: dict[str, Any]
+) -> dict:
+    """Collect run metadata stored alongside the archive.
+
+    Parameters
+    ----------
+    task : Task
+        Scenario and instance the run optimized on.
+    spec : ScenarioSpec
+        Scenario specification (budget, dimension, metrics, fidelity).
+    optimizer : str
+        Optimizer key into ``OPTIMIZERS``.
+    seed : int
+        Seed passed to the optimizer.
+    evaluator : Evaluator
+        Evaluator after the run; supplies the resolved fidelity range.
+    wall_time_s : float
+        Wall-clock time of ``optimize`` in seconds (excludes benchmark
+        loading and result writing).
+    optimizer_settings : dict
+        The optimizer's ``settings`` (JSON-serializable).
+
+    Returns
+    -------
+    dict
+        JSON-serializable metadata.
+    """
     return {
         "scenario": task.scenario,
         "instance": task.instance,
@@ -53,5 +87,7 @@ def build_meta(task: Task, spec: ScenarioSpec, optimizer: str, seed: int, evalua
         "z_max": evaluator.z_max,
         "cost_rule": COST_RULE,
         "fidelity_rounding": FIDELITY_ROUNDING,
+        "wall_time_s": wall_time_s,
+        "optimizer_settings": optimizer_settings,
         "versions": VERSIONS
     }
