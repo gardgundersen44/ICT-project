@@ -2,6 +2,13 @@ from datetime import datetime
 import contextlib
 import io
 from typing import Any
+import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    message="After 0.17 or January 2028",
+    category=FutureWarning,
+)
 
 # Syne Tune prints notices about optional extras (AWS, GP searchers) on import;
 # BOHB needs neither, so discard that output.

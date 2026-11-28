@@ -111,7 +111,7 @@ def run_serial(jobs: list[Job]) -> list[tuple[Job, BaseException]]:
         Jobs that raised, with their exceptions.
     """
     failures: list[tuple[Job, BaseException]] = []
-    with tqdm(total=len(jobs), unit="job", dynamic_ncols=True) as bar:
+    with tqdm(total=len(jobs), unit="job", dynamic_ncols=True, disable=None) as bar:
         for job in jobs:
             bar.set_postfix_str(describe(job), refresh=False)
             try:
@@ -200,7 +200,7 @@ def run_parallel(jobs: list[Job], workers: int) -> list[tuple[Job, BaseException
     pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
     try:
         futures: dict[Future[Path], Job] = {pool.submit(run_job, job): job for job in jobs}
-        with tqdm(total=len(jobs), unit="job", dynamic_ncols=True) as bar:
+        with tqdm(total=len(jobs), unit="job", dynamic_ncols=True, disable=None) as bar:
             for fut in as_completed(futures):
                 job = futures[fut]
                 err = fut.exception()
