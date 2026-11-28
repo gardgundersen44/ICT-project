@@ -7,6 +7,7 @@ from ConfigSpace.hyperparameters import Constant
 from src.errors import SuiteError
 from src.objectives import resolve_objectives, Column
 from src.fidelity import resolve_fidelity
+from src.bench import make_bench
 
 @dataclass(frozen=True)
 class Task:
@@ -119,7 +120,7 @@ def resolve_suite(args) -> Suite:
         check_scenario(name, args.data_path, acceptable_scenarios)
 
     for name in suite:
-        bench = BenchmarkSet(name)
+        bench = make_bench(scenario=name)
         available = set(bench.instances)
 
         instances = suite[name]

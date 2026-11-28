@@ -1,3 +1,4 @@
+from typing import Any
 
 import optuna
 from optuna.pruners import MedianPruner
@@ -13,20 +14,34 @@ class OptunaTPE:
     multi_fidelity = True
     eta = 3
     n_startup_trials = 5
+    pruner_n_startup_trials = 5
     n_warmup_steps = 0
     interval_steps = 1
+    multivariate = False
+    constant_liar = False
+    prune_at_last_rung = False
     
     @property
-    def settings(self) -> dict:
+    def settings(self) -> dict[str, Any]:
+        """
+        Settings used by ``optimize``, recorded in the result meta.
+
+        Returns
+        -------
+        dict
+            JSON-serializable settings.
+        """
         return {
             "eta": self.eta, 
-            "sampler": "TPE",
-            "multivariate": False,
-            "constant_liar": False,
-            "pruner": "median",
+            "sampler": "TPESampler",
+            "multivariate": self.multivariate,
+            "constant_liar": self.constant_liar,
+            "pruner": "MedianPruner",
             "n_startup_trials": self.n_startup_trials,
+            "pruner_n_startup_trials": self.pruner_n_startup_trials,
             "n_warmup_steps": self.n_warmup_steps,
-            "interval_steps": self.interval_steps
+            "interval_steps": self.interval_steps,
+            "prune_at_last_rung": self.prune_at_last_rung
         }
     
     def optimize(self, evaluator: Evaluator, seed: int) -> None:
@@ -35,11 +50,11 @@ class OptunaTPE:
         sampler = optuna.samplers.TPESampler(
             seed=seed,
             n_startup_trials=self.n_startup_trials,
-            multivariate=False,
-            constant_liar=False
+            multivariate=self.multivariate,
+            constant_liar=self.constant_liar
         )
         pruner = MedianPruner(
-            n_startup_trials=self.n_startup_trials,
+            n_startup_trials=self.pruner_n_startup_trials,
             n_warmup_steps=self.n_warmup_steps,
             interval_steps=self.interval_steps
         )
@@ -57,7 +72,8 @@ class OptunaTPE:
                 except BudgetExhausted:
                     return
                 trial.report(value=loss, step=step)
-                if step < len(rungs) - 1 and trial.should_prune():
+                last = step == len(rungs) - 1
+                if (self.prune_at_last_rung or not last) and trial.should_prune():
                     study.tell(trial=trial, state=TrialState.PRUNED)
                     break
             else:

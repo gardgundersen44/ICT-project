@@ -1,18 +1,18 @@
 # Utility packages.
-from pathlib import Path
 import sys
 import shutil
+import argparse
 
 # Core packages.
-from yahpo_gym import local_config, BenchmarkSet
+from yahpo_gym import local_config
 from src.suite import resolve_suite, Suite
 from src.errors import SuiteError
-from src.setup_cli import PROJECT_ROOT, OPTIMIZERS, parse_args
-from src.results import result_path, write_result, build_meta
-from src.evaluator import Evaluator
+from src.setup_cli import parse_args
+from src.parallel import plan_jobs, run_serial, run_parallel
+
 
 # Run the pipeline.
-def run():
+def run() -> None:
     args = parse_args()
     
     # Initialization for YAHPO Gym.
@@ -27,32 +27,23 @@ def run():
 
     run_suite(suite, args)
 
-def run_suite(suite: Suite, args) -> None:
-    # Overwrite older results if path matches what is expected. 
+def run_suite(suite: Suite, args: argparse.Namespace) -> None:
     if args.overwrite and args.out_path.exists():
         print(f"Removing existing results in {args.out_path}.")
         shutil.rmtree(args.out_path)
 
-    nmb_of_iterations = len(suite.tasks) * len(args.optimizers) * len(args.seeds)
-    counter = 0
-    for name, spec in suite.scenarios.items():
-        bench = BenchmarkSet(name)
-        tasks = [t for t in suite.tasks if t.scenario == name]
-        for task in tasks:
-            for opt in args.optimizers:
-                for seed in args.seeds:
-                    counter += 1
-                    path = result_path(args.out_path, task, opt, seed)
+    jobs, skipped = plan_jobs(suite, args.optimizers, args.seeds, args.out_path, args.resume)
+    print(f"{len(jobs)} jobs to run, {skipped} skipped (already exist).")
 
-                    # Only checks that the file exists, not if it was produced with the same settings (will be adressed later).
-                    if args.resume and path.exists():
-                        print(f"[{counter}/{nmb_of_iterations}] {task.scenario}/{task.instance} {opt} seed={seed}. (skipped, already exists)")
-                        continue
-                    print(f"[{counter}/{nmb_of_iterations}] {task.scenario}/{task.instance} {opt} seed={seed}.")
-
-                    evaluator = Evaluator(bench, task, spec)
-                    OPTIMIZERS[opt]().optimize(evaluator, seed)
-                    write_result(path, build_meta(task, spec, opt, seed, evaluator), evaluator.archive)
+    if args.workers == 1:
+        failures = run_serial(jobs)
+    else:
+         failures = run_parallel(jobs, args.workers)
+    
+    if failures:
+        print(f"strata: {len(failures)}/{len(jobs)} job(s) failed; "
+              "fix and rerun with --resume.", file=sys.stderr)
+        sys.exit(1)
 
 if __name__ == "__main__":
     run()

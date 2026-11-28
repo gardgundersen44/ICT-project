@@ -23,12 +23,15 @@ from src.analysis import (
     instance_ranks,
     load_runs,
     normalized_regret,
+    to_grid,
 )
 
 COLUMNS = [
-    "scenario", "instance", "optimizer", "seed", "budget", "t",
-    "cost", "spent", "value", "metric", "minimize",
+    "scenario", "instance", "optimizer", "seed", "budget", "z_max", "t",
+    "fidelity", "cost", "spent", "value", "metric", "minimize",
 ]
+
+Z_MAX = 52
 
 
 # --------------------------------------------------------------------------
@@ -46,21 +49,29 @@ def write_run(
     metrics: list[dict[str, Any]] | None = None,
     budget: int | None = None,
     indices: list[int] | None = None,
+    fidelities: list[int] | None = None,
+    legacy: bool = False,
 ) -> Path:
-    """Write one fake result file and return its path."""
+    """Write one fake result file and return its path.
+
+    By default every evaluation is at full fidelity (epoch 52, cost 1).
+    ``fidelities`` gives a multi-fidelity archive: cost = z / 52, spent =
+    running sum. ``legacy=True`` writes the pre-multi-fidelity format
+    (no ``fidelity`` per entry, no ``z_max`` in meta), like ``results/lcbench_ff``.
+    """
     metrics = metrics or [{"name": "val_accuracy", "minimize": False}]
-    budget = len(values) if budget is None else budget
     indices = list(range(len(values))) if indices is None else indices
-    archive = [
-        {
-            "index": i,
-            "cost": 1.0,
-            "spent": float(k + 1),
-            "config": {"x": 0.5},
-            "values": [v],
-        }
-        for k, (i, v) in enumerate(zip(indices, values))
-    ]
+    fidelities = [Z_MAX] * len(values) if fidelities is None else fidelities
+    costs = [z / Z_MAX for z in fidelities]
+    spent = np.cumsum(costs).tolist()
+    if budget is None:
+        budget = round(spent[-1]) if spent else 0
+    archive = []
+    for i, v, z, c, s in zip(indices, values, fidelities, costs, spent):
+        entry = {"index": i, "cost": c, "spent": s, "config": {"x": 0.5}, "values": [v]}
+        if not legacy:
+            entry["fidelity"] = z
+        archive.append(entry)
     meta = {
         "scenario": scenario,
         "instance": instance,
@@ -72,6 +83,8 @@ def write_run(
         "fidelity_params": ["epoch"],
         "versions": {"python": "3.11.9"},
     }
+    if not legacy:
+        meta.update({"fidelity_param": "epoch", "z_min": 1, "z_max": Z_MAX})
     path = run_dir / scenario / str(instance) / optimizer / f"seed_{seed}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"meta": meta, "archive": archive}))
@@ -179,10 +192,64 @@ def test_multi_objective_raises(tmp_path: Path) -> None:
         load_runs(tmp_path)
 
 
-def test_wrong_archive_length_raises(tmp_path: Path) -> None:
+def test_unused_budget_raises(tmp_path: Path) -> None:
+    """2 full evaluations on budget 3 leave 1 unused: the run stopped early."""
     write_run(tmp_path, [80.0, 85.0], budget=3)
-    with pytest.raises(ValueError, match="budget"):
+    with pytest.raises(ValueError, match="left unused"):
         load_runs(tmp_path)
+
+
+def test_overspent_raises(tmp_path: Path) -> None:
+    write_run(tmp_path, [80.0, 85.0, 83.0], budget=2)
+    with pytest.raises(ValueError, match="exceeds budget"):
+        load_runs(tmp_path)
+
+
+def test_empty_archive_raises(tmp_path: Path) -> None:
+    write_run(tmp_path, [], budget=3)
+    with pytest.raises(ValueError, match="empty archive"):
+        load_runs(tmp_path)
+
+
+# --------------------------------------------------------------------------
+# load_runs: multi-fidelity and legacy files
+# --------------------------------------------------------------------------
+
+# One s = 3 Hyperband bracket: 27×2, 9×6, 3×17, 1×52 = 211 epochs ≈ 4.06.
+BRACKET = [2] * 27 + [6] * 9 + [17] * 3 + [52]
+
+
+def test_multi_fidelity_archive_loads(tmp_path: Path) -> None:
+    """More evaluations than budget is fine if < 1 full evaluation is left."""
+    values = [50.0 + i * 0.1 for i in range(len(BRACKET))]
+    write_run(tmp_path, values, fidelities=BRACKET, budget=5, optimizer="hyperband")  # left ≈ 0.94
+    df = load_runs(tmp_path)
+    assert len(df) == 40
+    assert df["fidelity"].tolist() == BRACKET
+    assert df["cost"].tolist() == pytest.approx([z / 52 for z in BRACKET])
+    assert df["spent"].iloc[-1] == pytest.approx(211 / 52)
+    assert (df["z_max"] == 52).all()
+
+
+def test_multi_fidelity_leftover_below_one_allowed(tmp_path: Path) -> None:
+    """optuna-TPE-like leftover of 0.96 is allowed; 1.0 would not be."""
+    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=2)   # left 50/52
+    assert len(load_runs(tmp_path)) == 2
+
+
+def test_multi_fidelity_unused_budget_raises(tmp_path: Path) -> None:
+    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=3)   # left 1 + 50/52
+    with pytest.raises(ValueError, match="left unused"):
+        load_runs(tmp_path)
+
+
+def test_legacy_files_load_with_missing_fidelity(tmp_path: Path) -> None:
+    """Files written before multi-fidelity (no fidelity / z_max keys) still load."""
+    write_run(tmp_path, [80.0, 85.0, 83.0], legacy=True)
+    df = load_runs(tmp_path)
+    assert len(df) == 3
+    assert df["fidelity"].isna().all()
+    assert df["z_max"].isna().all()
 
 
 def test_non_contiguous_indices_raise(tmp_path: Path) -> None:
@@ -638,3 +705,147 @@ def test_at_budget_keeps_all_rows_at_that_point() -> None:
 def test_at_budget_below_first_point_raises() -> None:
     with pytest.raises(ValueError, match="No budget point"):
         at_budget(budget_table(126), 0.005)
+
+# --------------------------------------------------------------------------
+# to_grid
+# --------------------------------------------------------------------------
+
+def grid_of(tmp_path: Path) -> pd.DataFrame:
+    return to_grid(normalized_regret(incumbent_traces(load_runs(tmp_path))))
+
+
+def test_grid_full_fidelity_equals_traces(tmp_path: Path) -> None:
+    """One evaluation per unit of budget: the grid is exactly the trace."""
+    write_run(tmp_path, [80.0, 85.0, 83.0, 90.0])
+    traces = normalized_regret(incumbent_traces(load_runs(tmp_path)))
+    grid = to_grid(traces)
+    assert grid["frac"].tolist() == traces["frac"].tolist() == [0.25, 0.5, 0.75, 1.0]
+    for col in ("incumbent", "incumbent_raw", "regret"):
+        assert grid[col].tolist() == pytest.approx(traces[col].tolist())
+
+
+def test_grid_one_row_per_run_and_point(tmp_path: Path) -> None:
+    for opt in ("rnd", "hyperband"):
+        for seed in (0, 1):
+            write_run(tmp_path, [80.0, 85.0, 83.0], optimizer=opt, seed=seed)
+    grid = grid_of(tmp_path)
+    assert len(grid) == 2 * 2 * 3
+    assert list(grid.columns) == ["scenario", "instance", "optimizer", "seed",
+                                  "budget", "frac", "incumbent", "incumbent_raw", "regret"]
+    assert not grid.duplicated(["optimizer", "seed", "frac"]).any()
+
+
+def test_grid_multi_fidelity_step_function(tmp_path: Path) -> None:
+    """26 calls at epoch 2 cost exactly 1: all of them count at b = 1/B.
+
+    Values rise with each call, so the incumbent at grid point 1 is the 26th
+    value, and at point 2 the 52nd (float sums of 2/52 must not drop any).
+    """
+    values = [50.0 + i for i in range(52)]
+    write_run(tmp_path, values, fidelities=[2] * 52, budget=2, optimizer="hyperband")
+    grid = grid_of(tmp_path)
+    assert grid["frac"].tolist() == [0.5, 1.0]
+    assert grid["incumbent_raw"].tolist() == [values[25], values[51]]
+
+
+def test_grid_uses_last_evaluation_within_budget(tmp_path: Path) -> None:
+    """A point between evaluations takes the earlier one, never a later one."""
+    # spent: 6/52, 23/52, 75/52 (> 1), ... -> at k = 1 only the first two count.
+    write_run(tmp_path, [80.0, 85.0, 99.0, 70.0], fidelities=[6, 17, 52, 52], budget=3)
+    grid = grid_of(tmp_path)
+    assert grid["incumbent_raw"].tolist() == [85.0, 99.0, 99.0]
+
+
+def test_grid_mixes_full_and_multi_fidelity_on_same_points(tmp_path: Path) -> None:
+    """Both kinds of run land on identical frac values, so they can be ranked."""
+    write_run(tmp_path, [80.0, 85.0, 83.0], optimizer="rnd")
+    write_run(tmp_path, [70.0, 75.0, 90.0, 91.0, 92.0], fidelities=[2, 6, 52, 52, 17],
+              budget=3, optimizer="hyperband")
+    grid = grid_of(tmp_path)
+    fracs = grid.groupby("optimizer")["frac"].apply(list)
+    assert fracs["rnd"] == fracs["hyperband"] == [1 / 3, 2 / 3, 1.0]
+
+
+def test_grid_nan_before_first_evaluation() -> None:
+    """A run whose first evaluation costs more than 1 has no value at b = 1/B."""
+    traces = pd.DataFrame({
+        "scenario": "lcbench", "instance": "3945", "optimizer": "x", "seed": 0,
+        "budget": 3, "t": [1, 2], "spent": [1.5, 2.5],
+        "incumbent": [-80.0, -85.0], "incumbent_raw": [80.0, 85.0],
+    })
+    grid = to_grid(traces)
+    assert np.isnan(grid["incumbent"].iloc[0])
+    assert grid["incumbent_raw"].tolist()[1:] == [80.0, 85.0]
+
+
+def test_grid_rejects_non_integer_budget() -> None:
+    traces = pd.DataFrame({
+        "scenario": "lcbench", "instance": "3945", "optimizer": "x", "seed": 0,
+        "budget": 2.5, "t": [1], "spent": [1.0], "incumbent": [-80.0],
+    })
+    with pytest.raises(ValueError, match="integer budget"):
+        to_grid(traces)
+
+
+def test_grid_input_not_modified(tmp_path: Path) -> None:
+    write_run(tmp_path, [80.0, 85.0])
+    traces = incumbent_traces(load_runs(tmp_path))
+    before = traces.copy()
+    to_grid(traces)
+    pd.testing.assert_frame_equal(traces, before)
+
+
+def test_grid_pipeline_ranks_mixed_methods(tmp_path: Path) -> None:
+    """load → traces → regret → grid → ranks/aggregate with FF and MF methods."""
+    for seed in (0, 1):
+        for inst in ("3945", "126029"):
+            write_run(tmp_path, [80.0, 85.0, 86.0], optimizer="rnd", seed=seed, instance=inst)
+            write_run(tmp_path, [60.0, 70.0, 95.0, 96.0, 97.0], fidelities=[2, 6, 52, 52, 17],
+                      budget=3, optimizer="hyperband", seed=seed, instance=inst)
+    df = load_runs(tmp_path)
+    check_complete(df)
+    grid = to_grid(normalized_regret(incumbent_traces(df)))
+    ranks = aggregate(instance_ranks(grid), "rank")
+    final = at_budget(ranks, 1.0).set_index("optimizer")["mean"]
+    assert final["hyperband"] == 1.0 and final["rnd"] == 2.0
+    assert aggregate(grid, "regret")["n"].eq(2).all()
+    
+# --------------------------------------------------------------------------
+# best_below_top
+# --------------------------------------------------------------------------
+from src.analysis import best_below_top
+
+def test_best_below_top_full_fidelity_never_flagged(tmp_path: Path) -> None:
+    write_run(tmp_path, [80.0, 85.0, 83.0])
+    report = best_below_top(load_runs(tmp_path))
+    assert not report["below_top"].any()
+    assert report["gap"].tolist() == [0.0]
+
+
+def test_best_below_top_flags_low_fidelity_best(tmp_path: Path) -> None:
+    """Best value (90) at epoch 17, best at epoch 52 is 88: gap 2 points."""
+    write_run(tmp_path, [70.0, 90.0, 88.0], fidelities=[2, 17, 52], budget=2)
+    report = best_below_top(load_runs(tmp_path))
+    assert report["below_top"].tolist() == [True]
+    assert report["gap"].tolist() == pytest.approx([2.0])
+
+
+def test_best_below_top_minimized_metric(tmp_path: Path) -> None:
+    """For a minimized metric the low-fidelity best is the smaller value."""
+    write_run(tmp_path, [0.30, 0.10, 0.15], fidelities=[2, 17, 52], budget=2,
+              metrics=[{"name": "mmce", "minimize": True}])
+    report = best_below_top(load_runs(tmp_path))
+    assert report["below_top"].tolist() == [True]
+    assert report["gap"].tolist() == pytest.approx([0.05])
+
+
+def test_best_below_top_never_reached_top(tmp_path: Path) -> None:
+    write_run(tmp_path, [70.0, 75.0], fidelities=[2, 6], budget=1)
+    report = best_below_top(load_runs(tmp_path))
+    assert report["below_top"].tolist() == [True]
+    assert report["gap"].isna().all()
+
+
+def test_best_below_top_legacy_files_count_as_top(tmp_path: Path) -> None:
+    write_run(tmp_path, [80.0, 85.0], legacy=True)
+    assert not best_below_top(load_runs(tmp_path))["below_top"].any()

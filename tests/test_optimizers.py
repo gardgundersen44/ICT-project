@@ -27,6 +27,7 @@ import math
 import os
 from pathlib import Path
 from typing import Any
+import json
 
 import pytest
 from ConfigSpace import Configuration, ConfigurationSpace
@@ -473,3 +474,19 @@ def test_yahpo_smoke(name: str, tmp_path: Path) -> None:
 
     assert_budget_used(name, evaluator, 8)
     assert all(len(entry["values"]) == 1 for entry in evaluator.archive)
+
+
+@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
+def test_settings_are_json_serializable(key: str) -> None:
+    """``settings`` is a non-empty dict that survives the JSON round trip used by write_result."""
+    settings = OPTIMIZERS[key]().settings
+    assert isinstance(settings, dict) and settings
+    assert all(isinstance(k, str) for k in settings)
+    restored = json.loads(json.dumps(settings))  # TypeError on classes, sets, etc.
+    assert set(restored) == set(settings)
+
+
+@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
+def test_settings_identical_across_instances(key: str) -> None:
+    """Two fresh instances report the same settings (no per-instance or random state)."""
+    assert OPTIMIZERS[key]().settings == OPTIMIZERS[key]().settings
