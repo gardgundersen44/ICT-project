@@ -86,6 +86,7 @@ def build_meta(
         "z_min": evaluator.z_min,
         "z_max": evaluator.z_max,
         "cost_rule": COST_RULE,
+        "cost_scale": evaluator.cost_scale,
         "fidelity_rounding": FIDELITY_ROUNDING,
         "wall_time_s": wall_time_s,
         "optimizer_settings": optimizer_settings,

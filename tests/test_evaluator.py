@@ -11,8 +11,9 @@ Sections
 7. One lcbench test through the real surrogate (skipped without data).
 
 The budget rule mirrors YAHPO Gym's experiment code (``yahpo_exps``): every
-call costs ``z / z_max`` with no credit for earlier fidelities, and the run
-ends at the first call that would overshoot the budget.
+call costs ``cost_scale * z / z_max`` (``cost_scale = 1`` except for Random
+x4) with no credit for earlier fidelities, and the run ends at the first call
+that would overshoot the budget.
 """
 
 import math
@@ -84,7 +85,8 @@ def make_evaluator(
     budget: float = 126.0,
     kind: str = "lcbench",
     minimize: bool = False,
-) -> tuple[Evaluator, FakeBench]:
+    cost_scale: float = 1.0,
+    ) -> tuple[Evaluator, FakeBench]:
     """Build an ``Evaluator`` on a fake bench; return both."""
     hps, chosen = lcbench_like() if kind == "lcbench" else rbv2_like()
     bench = FakeBench(hps)
@@ -94,7 +96,7 @@ def make_evaluator(
         budget=budget,
         fidelity_param=chosen,
     )
-    return Evaluator(bench, task, spec), bench
+    return Evaluator(bench, task, spec, cost_scale=cost_scale), bench
 
 
 def cfg(x: float = 0.5) -> dict[str, Any]:
@@ -435,3 +437,62 @@ def test_lcbench_low_fidelity_reaches_surrogate(tmp_path: Path) -> None:
     assert [e["config"]["epoch"] for e in ev.archive] == [2, 52]
     assert ev.spent == pytest.approx(54 / 52)
     assert low != high
+    
+# --- cost_scale (Random x4: 4x the evaluations at 1/4 cost each) ---
+
+def test_cost_scale_default_is_one() -> None:
+    ev, _ = make_evaluator()
+    assert ev.cost_scale == 1.0
+    assert type(ev.cost_scale) is float
+
+
+def test_cost_scale_charges_fraction() -> None:
+    """Scale 1/4: each full-fidelity call costs 0.25, archive records it."""
+    ev, _ = make_evaluator(budget=2.0, cost_scale=0.25)
+    ev.evaluate(cfg())
+    assert ev.archive[0]["cost"] == 0.25
+    assert ev.spent == 0.25
+
+
+def test_cost_scale_quadruples_calls() -> None:
+    """Budget 126 at scale 1/4 gives exactly 504 calls and spends exactly 126.
+
+    0.25 = 2**-2 is exact in binary, so the sum has no rounding error.
+    """
+    ev, bench = make_evaluator(budget=126.0, cost_scale=0.25)
+    while ev.can_afford():
+        ev.evaluate(cfg())
+    assert len(ev.archive) == 504
+    assert len(bench.calls) == 504
+    assert ev.spent == 126.0
+    with pytest.raises(BudgetExhausted):
+        ev.evaluate(cfg())
+
+
+def test_cost_scale_multiplies_fidelity_cost() -> None:
+    """The scale applies on top of z / z_max (no current method uses both)."""
+    ev, _ = make_evaluator(cost_scale=0.25)
+    ev.evaluate(cfg(), fidelity=26)
+    assert ev.archive[0]["cost"] == pytest.approx(0.25 * 26 / Z_MAX)
+
+
+def test_cost_scale_can_afford_agrees() -> None:
+    """After 3 quarter-calls of a budget of 1, one more fits, two do not."""
+    ev, _ = make_evaluator(budget=1.0, cost_scale=0.25)
+    for _ in range(3):
+        ev.evaluate(cfg())
+    assert ev.can_afford()
+    ev.evaluate(cfg())
+    assert not ev.can_afford()
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.25, 1.5, math.nan, math.inf])
+def test_cost_scale_invalid_rejected_before_side_effects(bad: float) -> None:
+    """An invalid scale raises before the bench is touched (no set_instance)."""
+    hps, chosen = lcbench_like()
+    bench = FakeBench(hps)
+    spec = SimpleNamespace(metrics=(Column("val_accuracy", minimize=False),),
+                           budget=126.0, fidelity_param=chosen)
+    with pytest.raises(ValueError, match="cost_scale"):
+        Evaluator(bench, SimpleNamespace(instance=INSTANCE), spec, cost_scale=bad)
+    assert bench.instance is None

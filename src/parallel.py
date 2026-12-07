@@ -86,8 +86,9 @@ def run_job(job: Job) -> Path:
     Path
         Path of the written result file.
     """
-    evaluator = Evaluator(get_bench(job.task.scenario), job.task, job.spec)
     optimizer = OPTIMIZERS[job.optimizer]()
+    evaluator = Evaluator(get_bench(job.task.scenario), job.task, job.spec,
+                          cost_scale=getattr(optimizer, "cost_scale", 1.0))
     start = time.perf_counter()
     optimizer.optimize(evaluator, job.seed)
     wall_time = time.perf_counter() - start

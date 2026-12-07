@@ -46,6 +46,7 @@ class Style:
 # Order = legend order. Okabe–Ito hues; random search is grey dotted.
 STYLES: dict[str, Style] = {
     "rnd":        Style("Random",        "#6f6e69", ":"),
+    "rnd-x4":     Style("Random ×4",     "#6f6e69", "--"),
     "optuna-FF":  Style("TPE",           "#CC79A7"),   # reddish purple
     "smac-FF":    Style("SMAC",          "#000000"),   # black
     "hyperband":  Style("Hyperband",     "#56B4E9"),   # sky blue
