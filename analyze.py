@@ -2,7 +2,8 @@
 
 Usage
 -----
-    uv run python analyze.py results/lcbench_ff [results/other ...]
+    uv run python analyze.py results/lcbench_ff [results/other ...] --incumbent [OPTIONAL]
+With --incumbent top, only top-fidelity evaluations count for the incumbent (sensitivity check); output goes to <run_dir>/figures_top/
 
 For each run directory: load → check completeness → incumbents → regret →
 common budget grid (k / B) → ranks → aggregate → write ``<run_dir>/figures/``:
@@ -14,6 +15,8 @@ common budget grid (k / B) → ranks → aggregate → write ``<run_dir>/figures
 - ``summary.csv``              mean, SE, n of regret and rank at 10 / 25 / 50 / 100 %
 - ``per_seed.csv``             each run's incumbent value at 25 % and 100 %
 - ``incumbent_fidelity.csv``   per run: is the best value below the top fidelity?
+- ``cd_025.pdf``, ``cd_100.pdf``  critical difference diagrams (Friedman + Nemenyi, as YAHPO), written when number of instances > 1
+- ``friedman.csv``             Friedman chi2, p, Nemenyi CD, mean ranks and groups per budget point, written when number of instances > 1
 
 Bands are ±1 SE over instances; with a single instance (pilot runs) they
 fall back to ±1 SE over seeds, and the figure says so in its y-label.
@@ -42,17 +45,27 @@ from src.analysis import (
     load_runs,
     normalized_regret,
     to_grid,
+    cd_groups,
+    budget_table,
+    friedman_test,
+    nemenyi_cd,
+    rank_matrix,
+    wilcoxon_holm
 )
-from src.plotting import STYLES, plot_curve, plot_panels, plot_per_instance
+from src.plotting import STYLES, plot_curve, plot_panels, plot_per_instance, plot_cd, plot_rank_heatmap
 
 SUMMARY_FRACS = (0.10, 0.25, 0.50, 1.00)
 PER_SEED_FRACS = (0.25, 1.00)
 RANK_START = 0.10   # mirroring YAHPO Fig. 3a: early ranks are dominated by random init
+CD_TARGETS: tuple[float, ...] = (0.25, 1.0)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="strata-analyze", description=__doc__.splitlines()[0])
     parser.add_argument("run_dirs", nargs="+", type=Path, help="experiment folder(s) under results/")
+    parser.add_argument("--incumbent", choices=("all", "top"), default="all",
+                        help="evaluations that count for the incumbent: all fidelities "
+                             "(YAHPO, default) or only the top fidelity (sensitivity check)")
     return parser.parse_args(argv)
 
 
@@ -78,10 +91,107 @@ def per_seed(grid: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)[[*KEYS, "target", "frac", "incumbent_raw", "regret"]]
 
 
-def analyze(run_dir: Path) -> Path:
+def critical_differences(
+    regret_grid: pd.DataFrame,
+    out: Path,
+    targets: tuple[float, ...] = CD_TARGETS,
+    alpha: float = 0.05,
+    titles: bool = False,
+) -> pd.DataFrame:
+    """Friedman test, Nemenyi CD diagram and Wilcoxon-Holm tests per budget point.
+
+    Follows YAHPO's analysis (scmamp 0.3.2): seed-mean regret per instance
+    and optimizer, average ranks, Friedman chi-squared without tie correction,
+    Nemenyi critical difference. Pairwise Wilcoxon signed-rank tests with
+    Holm correction on the same table are added as a more powerful check.
+
+    Writes per target ``cd_<pct>.pdf``/``.png`` and ``wilcoxon_<pct>.csv``
+    (e.g. ``cd_025``, ``wilcoxon_100``) to ``out``.
+
+    Parameters
+    ----------
+    regret_grid : pd.DataFrame
+        Output of ``to_grid`` with a ``regret`` column.
+    out : Path
+        Output folder.
+    targets : tuple of float, default (0.25, 1.0)
+        Budget fractions; each uses the last grid point at or below it.
+    alpha : float, default 0.05
+        Significance level for the critical difference and Holm correction.
+    titles : bool, default False
+        Put "<pct> budget" above each diagram. Off by default: the caption
+        states the budget, as in YAHPO's figures.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per target: grid fraction used, chi2, df, p, cd, n, k,
+        mean ranks and the groups joined by bars.
+    """
+    rows = []
+    for target in targets:
+        table = budget_table(regret_grid, target)
+        n, k = table.shape
+        stat, dof, p = friedman_test(table)
+        cd = nemenyi_cd(k=k, n=n, alpha=alpha)
+        mean_ranks = rank_matrix(table).mean(axis=0).sort_values()
+        frac = at_budget(regret_grid, target)["frac"].iloc[0]
+        tag = f"{round(target * 100):03d}"
+
+        title = f"{target:.0%} budget" if titles else None
+        save(plot_cd(mean_ranks, cd, title=title), out / f"cd_{tag}")
+        wilcoxon_holm(table, alpha=alpha).assign(target=target, frac=frac).to_csv(
+            out / f"wilcoxon_{tag}.csv", index=False, float_format="%.4g"
+        )
+
+        rows.append({
+            "target": target,
+            "frac": frac,
+            "chi2": stat,
+            "df": dof,
+            "p": p,
+            "cd": cd,
+            "n": n,
+            "k": k,
+            "mean_ranks": "; ".join(f"{m} {r:.2f}" for m, r in mean_ranks.items()),
+            "groups": " | ".join(", ".join(g) for g in cd_groups(mean_ranks, cd)),
+        })
+    return pd.DataFrame(rows)
+
+
+def rank_heatmaps(
+    regret_grid: pd.DataFrame,
+    out: Path,
+    targets: tuple[float, ...] = CD_TARGETS,
+) -> None:
+    """Per-instance rank heatmap and rank table at each budget point.
+
+    Rows are sorted by Random's final regret (same order for every target,
+    so the figures can be compared row by row).
+
+    Parameters
+    ----------
+    regret_grid : pd.DataFrame
+        Output of ``to_grid`` with a ``regret`` column.
+    out : Path
+        Output folder; writes ``heatmap_<pct>`` and ``ranks_<pct>.csv``.
+    targets : tuple of float, default (0.25, 1.0)
+        Budget fractions; each uses the last grid point at or below it.
+    """
+    final = budget_table(regret_grid, 1.0)
+    difficulty = final["rnd"] if "rnd" in final.columns else final.mean(axis=1)
+    columns = list(rank_matrix(final).mean(axis=0).sort_values().index)
+    for target in targets:
+        tag = f"{round(target * 100):03d}"
+        ranks = rank_matrix(budget_table(regret_grid, target))
+        ranks.to_csv(out / f"ranks_{tag}.csv", float_format="%.4g")
+        save(plot_rank_heatmap(ranks, difficulty, columns=columns), out / f"heatmap_{tag}")
+
+
+def analyze(run_dir: Path, incumbent: str = "all") -> Path:
     df = load_runs(run_dir)
     check_complete(df)
-    grid = to_grid(normalized_regret(incumbent_traces(df)))
+    grid = to_grid(normalized_regret(incumbent_traces(df, fidelity=incumbent)))
 
     n_inst = grid[["scenario", "instance"]].drop_duplicates().shape[0]
     regret_seed = aggregate(grid, "regret", over="seed")
@@ -92,7 +202,7 @@ def analyze(run_dir: Path) -> Path:
     ranks = aggregate(instance_ranks(grid), "rank")
     n_opt = ranks["optimizer"].nunique()
 
-    out = run_dir / "figures"
+    out = run_dir / ("figures" if incumbent == "all" else f"figures_{incumbent}")
     out.mkdir(exist_ok=True)
     save(plot_panels(regret, f"Mean normalized regret\n(lower is better;\n{band})"), out / "regret")
     save(plot_panels(ranks, "Mean rank (lower is better)", start=RANK_START, ylim=(1, n_opt)),
@@ -103,6 +213,11 @@ def analyze(run_dir: Path) -> Path:
 
     summarize(regret, ranks).to_csv(out / "summary.csv", index=False, float_format="%.4f")
     per_seed(grid).to_csv(out / "per_seed.csv", index=False, float_format="%.4f")
+    if n_inst > 1:
+        critical_differences(grid, out).to_csv(out / "friedman.csv", index=False,
+                                               float_format="%.4g")
+        rank_heatmaps(grid, out)
+    
     report = best_below_top(df)
     report.to_csv(out / "incumbent_fidelity.csv", index=False, float_format="%.4f")
 
@@ -120,7 +235,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     for run_dir in args.run_dirs:
         try:
-            out = analyze(run_dir)
+            out = analyze(run_dir, incumbent=args.incumbent)
         except (FileNotFoundError, ValueError) as err:
             print(f"strata-analyze: {run_dir}: {err}", file=sys.stderr)
             sys.exit(1)

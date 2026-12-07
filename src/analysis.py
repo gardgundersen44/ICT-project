@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+from itertools import combinations
 
 import pandas as pd
 import numpy as np
+from scipy.stats import chi2, studentized_range, wilcoxon
 
 KEYS = ["scenario", "instance", "optimizer", "seed"]
 GROUP_INSTANCE = ["optimizer", "frac"]
@@ -133,10 +135,38 @@ def best_below_top(df: pd.DataFrame) -> pd.DataFrame:
     out["below_top"] = out["best_top"].isna() | (out["gap"] > 0)
     return out.reset_index()
 
-def incumbent_traces(df: pd.DataFrame) -> pd.DataFrame:
+def incumbent_traces(df: pd.DataFrame, fidelity: str = "all") -> pd.DataFrame:
+    """Running best loss per run.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Output of ``load_runs``.
+    fidelity : {"all", "top"}, default "all"
+        "all": every evaluation counts (YAHPO's rule). "top": only
+        evaluations at the top fidelity count (sensitivity check); before a
+        run's first top-fidelity evaluation the incumbent is NaN (missing).
+
+    Returns
+    -------
+    pd.DataFrame
+        ``df`` sorted by run and t, with ``loss``, ``incumbent``,
+        ``incumbent_raw`` and ``frac`` added.
+
+    Raises
+    ------
+    ValueError
+        If ``fidelity`` is not "all" or "top".
+    """
+    if fidelity not in ("all", "top"):
+        raise ValueError(f"fidelity must be 'all' or 'top', got {fidelity!r}.")
     df = df.sort_values([*KEYS, "t"]).copy()
     df["loss"] = np.where(df["minimize"], df["value"], -df["value"])
-    df["incumbent"] = df.groupby(KEYS)["loss"].cummin()
+    counted = df["loss"]
+    if fidelity == "top":
+        top = df["fidelity"].isna() | (df["fidelity"] == df["z_max"])
+        counted = counted.where(top, np.inf)    # lower fidelities never improve the incumbent
+    df["incumbent"] = counted.groupby([df[k] for k in KEYS]).cummin().replace(np.inf, np.nan)
     df["incumbent_raw"] = np.where(df["minimize"], df["incumbent"], -df["incumbent"])
     df["frac"] = df["spent"] / df["budget"]
     return df
@@ -181,8 +211,160 @@ def aggregate(df: pd.DataFrame, value: str, over: str = "instance") -> pd.DataFr
     return stats.rename(columns={"count": "n"}).reset_index()
 
 def at_budget(table: pd.DataFrame, frac: float) -> pd.DataFrame:
-    # Multi-scenario tables have different budget grids: apply per scenario.
     eligible = table.loc[table["frac"] <= frac + 1e-9, "frac"]
     if eligible.empty:
         raise ValueError(f"No budget point at or below frac={frac}.")
     return table[table["frac"] == eligible.max()]
+
+def budget_table(regret_grid: pd.DataFrame, frac: float) -> pd.DataFrame:
+    """Instance x optimizer table of seed-mean regret at the last grid point <= ``frac``."""
+    at = at_budget(regret_grid, frac)
+    return at.groupby(["scenario", "instance", "optimizer"])["regret"].mean().unstack("optimizer")
+
+def rank_matrix(values: pd.DataFrame, minimize: bool = True) -> pd.DataFrame:
+    """Rank methods within each instance (1 = best, ties get the average rank).
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Index = instance, columns = optimizer, cells = seed-mean value.
+    minimize : bool, default True
+        Whether lower values are better.
+
+    Returns
+    -------
+    pd.DataFrame
+        Same shape as ``values``, holding ranks.
+    """
+    if values.isna().any().any():
+        raise ValueError("rank_matrix needs a complete instance x optimizer table.")
+    return values.rank(axis=1, method="average", ascending=minimize)
+
+
+def friedman_test(values: pd.DataFrame, minimize: bool = True) -> tuple[float, int, float]:
+    """Friedman rank-sum test as in scmamp 0.3.2 ``friedmanTest`` (no tie correction).
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Index = instance, columns = optimizer, cells = seed-mean value.
+    minimize : bool, default True
+        Whether lower values are better.
+
+    Returns
+    -------
+    statistic : float
+        Friedman chi-squared statistic.
+    df : int
+        Degrees of freedom, k - 1.
+    p_value : float
+        Upper-tail chi-squared p-value.
+    """
+    n, k = values.shape
+    mean_ranks = rank_matrix(values, minimize).mean(axis=0).to_numpy()
+    stat = 12 * n / (k * (k + 1)) * (np.sum(mean_ranks**2) - k * (k + 1) ** 2 / 4)
+    return float(stat), k - 1, float(chi2.sf(stat, k - 1))
+
+def holm(p_values: np.ndarray) -> np.ndarray:
+    """Holm step-down adjusted p-values.
+
+    Parameters
+    ----------
+    p_values : np.ndarray
+        Unadjusted p-values, one per hypothesis.
+
+    Returns
+    -------
+    np.ndarray
+        Adjusted p-values in the input order (family-wise error control).
+    """
+    p = np.asarray(p_values, dtype=float)
+    m = len(p)
+    order = np.argsort(p)
+    scaled = (m - np.arange(m)) * p[order]          # (m - j + 1) p_(j), j = 1..m
+    adjusted = np.minimum(1.0, np.maximum.accumulate(scaled))
+    out = np.empty(m)
+    out[order] = adjusted
+    return out
+
+
+def wilcoxon_holm(values: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+    """Pairwise Wilcoxon signed-rank tests over instances, Holm-corrected.
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Index = instance, columns = optimizer, cells = seed-mean regret.
+    alpha : float, default 0.05
+        Family-wise significance level.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per pair: ``a``, ``b``, ``median_diff`` (a - b; negative means
+        a is better), ``wins_a`` (instances where a is better), statistic, p,
+        p_holm, significant.
+    """
+    rows = []
+    for a, b in combinations(values.columns, 2):
+        diff = values[a] - values[b]
+        res = wilcoxon(values[a], values[b])          # two-sided
+        rows.append({"a": a, "b": b, "median_diff": float(diff.median()),
+                     "wins_a": int((diff < 0).sum()), "statistic": float(res.statistic),
+                     "p": float(res.pvalue)})
+    out = pd.DataFrame(rows)
+    out["p_holm"] = holm(out["p"].to_numpy())
+    out["significant"] = out["p_holm"] < alpha
+    return out
+
+
+def nemenyi_cd(k: int, n: int, alpha: float = 0.05) -> float:
+    """Nemenyi critical difference as in scmamp 0.3.2 ``getNemenyiCD``.
+
+    Parameters
+    ----------
+    k : int
+        Number of methods.
+    n : int
+        Number of instances.
+    alpha : float, default 0.05
+        Significance level.
+
+    Returns
+    -------
+    float
+        Critical difference in mean-rank units.
+    """
+    q = studentized_range.ppf(1 - alpha, k, k * (n - 1)) / np.sqrt(2)
+    return float(q * np.sqrt(k * (k + 1) / (6 * n)))
+
+
+def cd_groups(mean_ranks: pd.Series, cd: float) -> list[tuple[str, ...]]:
+    """Groups of methods whose mean ranks lie within the critical difference.
+
+    Mirrors scmamp's ``plotCD``: from each method, extend to the furthest
+    method with 0 < rank difference < cd; drop intervals that are contained
+    in the previous one.
+
+    Parameters
+    ----------
+    mean_ranks : pd.Series
+        Mean rank per optimizer.
+    cd : float
+        Critical difference.
+
+    Returns
+    -------
+    list of tuple of str
+        Each tuple lists the methods joined by one bar, best first.
+    """
+    order = mean_ranks.sort_values()
+    names, r = list(order.index), order.to_numpy()
+    groups: list[tuple[int, int]] = []
+    for i in range(len(r)):
+        within = [j for j in range(len(r)) if 0 < r[j] - r[i] < cd]
+        if within:
+            j = max(within)
+            if not groups or groups[-1][1] < j:
+                groups.append((i, j))
+    return [tuple(names[i : j + 1]) for i, j in groups]

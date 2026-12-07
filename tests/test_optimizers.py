@@ -60,6 +60,7 @@ FIDELITY_BIAS = 0.5
 
 # Registry keys used by the optimizer-specific tests (section 4).
 RANDOM_NAME = "rnd"
+RANDOM_X4_NAME = "rnd-x4"
 OPTUNA_FF_NAME = "optuna-FF"
 SMAC_FF_NAME = "smac-FF"
 
@@ -67,6 +68,11 @@ SMAC_FF_NAME = "smac-FF"
 def conditional(name: str) -> bool:
     """Whether optimizer ``name`` is tested on the conditional space."""
     return getattr(OPTIMIZERS[name], "supports_conditionals", True)
+
+
+def cost_scale(name: str) -> float:
+    """Cost multiplier the real ``run_job`` passes to the Evaluator for ``name``."""
+    return float(getattr(OPTIMIZERS[name], "cost_scale", 1.0))
 
 
 # --------------------------------------------------------------------------
@@ -153,10 +159,11 @@ class FakeEvaluator:
     fidelity_is_int = True
 
     def __init__(self, budget: float = BUDGET, n_objectives: int = 1,
-                 conditional: bool = True) -> None:
+                 conditional: bool = True, cost_scale: float = 1.0) -> None:
         self.budget = budget
         self.n_objectives = n_objectives
         self.conditional = conditional
+        self.cost_scale = cost_scale
         self.fixed_fidelity: dict[str, Any] = {}
         self.spent = 0.0
         self.exhausted = False
@@ -178,7 +185,7 @@ class FakeEvaluator:
             z = int(round(fidelity))
             if not Z_MIN <= z <= Z_MAX:
                 raise ValueError(f"Fidelity {fidelity!r} resolved to {z} is out of bounds.")
-        return z, z / Z_MAX
+        return z, self.cost_scale * z / Z_MAX
 
     def can_afford(self, fidelity: float | None = None) -> bool:
         if self.exhausted:
@@ -212,22 +219,27 @@ class FakeEvaluator:
         return values
 
 
+def make_fake(name: str, budget: float = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
+    """Fake evaluator configured for optimizer ``name``, as ``run_job`` would."""
+    return FakeEvaluator(budget=budget, n_objectives=n_objectives,
+                         conditional=conditional(name), cost_scale=cost_scale(name))
+
+
 def run(name: str, seed: int = 0, budget: float = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
     """Run one fresh optimizer of registry entry ``name`` on a fake evaluator."""
-    evaluator = FakeEvaluator(budget=budget, n_objectives=n_objectives,
-                              conditional=conditional(name))
+    evaluator = make_fake(name, budget=budget, n_objectives=n_objectives)
     OPTIMIZERS[name]().optimize(evaluator, seed)
     return evaluator
 
 
 def assert_budget_used(name: str, evaluator: FakeEvaluator, budget: float) -> None:
-    """Full-fidelity: exactly ``budget`` calls. Multi-fidelity: less than one
-    full evaluation left over, and never overrun."""
+    """Full-fidelity: exactly ``budget / cost_scale`` calls. Multi-fidelity: less
+    than one full evaluation left over, and never overrun."""
     assert evaluator.remaining >= -BUDGET_TOL
     if OPTIMIZERS[name].multi_fidelity:
         assert evaluator.remaining < 1.0
     else:
-        assert len(evaluator.archive) == budget
+        assert len(evaluator.archive) == round(budget / cost_scale(name))
         assert evaluator.remaining == pytest.approx(0.0, abs=BUDGET_TOL)
 
 
@@ -246,6 +258,8 @@ COND_IDS = [f"{n}-{k}obj" for n, k in COND_CASES]
 def test_flags(name: str) -> None:
     """Capability flags are booleans and at least one objective flag is true."""
     cls = OPTIMIZERS[name]
+    scale = getattr(cls, "cost_scale", 1.0)
+    assert isinstance(scale, float) and 0 < scale <= 1
     assert isinstance(cls.single_objective, bool)
     assert isinstance(cls.multi_objective, bool)
     assert isinstance(cls.multi_fidelity, bool)
@@ -321,10 +335,11 @@ def test_explores_both_branches(name: str, n_obj: int) -> None:
 
 @pytest.mark.parametrize("name", FF)
 def test_full_fidelity_optimizers_use_full_fidelity(name: str) -> None:
-    """Full-fidelity optimizers never pass a fidelity: every call is epoch 52, cost 1."""
+    """Full-fidelity optimizers never pass a fidelity: every call is epoch 52,
+    charged ``cost_scale`` (1 except for Random x4)."""
     archive = run(name).archive
     assert {e["fidelity"] for e in archive} == {Z_MAX}
-    assert {e["cost"] for e in archive} == {1.0}
+    assert {e["cost"] for e in archive} == {cost_scale(name)}
 
 
 # --------------------------------------------------------------------------
@@ -468,7 +483,8 @@ def test_yahpo_smoke(name: str, tmp_path: Path) -> None:
     ])
     suite = resolve_suite(args)
     task = suite.tasks[0]
-    evaluator = Evaluator(BenchmarkSet(task.scenario), task, suite.scenarios[task.scenario])
+    evaluator = Evaluator(BenchmarkSet(task.scenario), task, suite.scenarios[task.scenario],
+                          cost_scale=cost_scale(name))
 
     OPTIMIZERS[name]().optimize(evaluator, 0)
 
@@ -490,3 +506,24 @@ def test_settings_are_json_serializable(key: str) -> None:
 def test_settings_identical_across_instances(key: str) -> None:
     """Two fresh instances report the same settings (no per-instance or random state)."""
     assert OPTIMIZERS[key]().settings == OPTIMIZERS[key]().settings
+
+
+@pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
+                    reason="registry names differ")
+def test_random_x4_makes_four_times_the_calls() -> None:
+    """Same budget, cost 1/4 per call: 4x the evaluations of plain random search."""
+    assert len(run(RANDOM_X4_NAME).archive) == 4 * len(run(RANDOM_NAME).archive)
+
+
+@pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
+                    reason="registry names differ")
+def test_random_x4_extends_random_with_same_seed() -> None:
+    """Same sampler and seed: Random x4's first B configs are exactly Random's."""
+    rnd = [e["config"] for e in run(RANDOM_NAME, seed=2).archive]
+    x4 = [e["config"] for e in run(RANDOM_X4_NAME, seed=2).archive]
+    assert x4[: len(rnd)] == rnd
+
+
+@pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS, reason="registry name differs")
+def test_random_x4_settings_record_scale() -> None:
+    assert OPTIMIZERS[RANDOM_X4_NAME]().settings["cost_scale"] == 0.25

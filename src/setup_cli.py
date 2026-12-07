@@ -1,7 +1,7 @@
 import argparse
 import math
 from pathlib import Path
-from optimizers.random_search import RandomSearch
+from optimizers.random_search import RandomSearch, RandomSearchX4
 from optimizers.optuna_ff import OptunaFF
 from optimizers.smac_ff import SMACFF
 from optimizers.smac_mf import SMACHyperband, SMACHB
@@ -16,6 +16,7 @@ DATA_DIR = PROJECT_ROOT.parent / "yahpo_data"
 
 OPTIMIZERS = {
     "rnd": RandomSearch,
+    "rnd-x4": RandomSearchX4,
     "optuna-FF": OptunaFF,
     "smac-FF": SMACFF,
     "hyperband": SMACHyperband,

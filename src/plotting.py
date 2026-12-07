@@ -19,13 +19,19 @@ drawn.
 """
 
 from dataclasses import dataclass
+import math
 
+import matplotlib
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.colors import BoundaryNorm, ListedColormap
+import numpy as np
+
+from src.analysis import cd_groups
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,7 @@ class Style:
 # Order = legend order. Okabe–Ito hues; random search is grey dotted.
 STYLES: dict[str, Style] = {
     "rnd":        Style("Random",        "#6f6e69", ":"),
+    "rnd-x4":     Style("Random ×4",     "#6f6e69", "--"),
     "optuna-FF":  Style("TPE",           "#CC79A7"),   # reddish purple
     "smac-FF":    Style("SMAC",          "#000000"),   # black
     "hyperband":  Style("Hyperband",     "#56B4E9"),   # sky blue
@@ -334,4 +341,153 @@ def plot_per_instance(
     for ax in axes[len(panels):]:
         ax.set_visible(False)
     _add_legend(fig, _ordered(agg_seed["optimizer"]))
+    return fig
+
+def plot_cd(
+    mean_ranks: pd.Series,
+    cd: float,
+    title: str | None = None,
+    width: float = 6.0,
+) -> plt.Figure:
+    """Critical difference diagram in the layout of scmamp's ``plotCD``.
+
+    Rank axis on top with the CD bar above it; the better half of the
+    methods is labelled on the left, the worse half on the right; thick bars
+    join methods whose mean ranks differ by less than the CD (``cd_groups``).
+
+    Parameters
+    ----------
+    mean_ranks : pd.Series
+        Mean rank per optimizer key (1 = best).
+    cd : float
+        Nemenyi critical difference.
+    title : str, optional
+        Figure title. None (default) for no title.
+    width : float, default 6.0
+        Figure width in inches.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The diagram.
+    """
+    order = mean_ranks.sort_values()
+    keys, r = list(order.index), order.to_numpy()
+    names = [STYLES[key].label if key in STYLES else key for key in keys]
+    k = len(r)
+    lo, hi = math.floor(r.min()), math.ceil(r.max())
+    n_left = round(k / 2)
+    sp, tick = 0.25, 0.0625  # line spacing and tick height (scmamp's units)
+
+    # One bar per group; a bar starts a new level unless it begins after the previous one ends.
+    index = {key: i for i, key in enumerate(keys)}
+    spans = [(index[g[0]], index[g[-1]]) for g in cd_groups(mean_ranks, cd)]
+    levels: list[int] = []
+    for n, (i, _) in enumerate(spans):
+        levels.append(1 if n == 0 or r[i] > r[spans[n - 1][1]] else levels[-1] + 1)
+    step = max(levels) / 2 if levels else 1.0
+
+    h_up, h_down = 2.5 * sp, (math.ceil(k / 2) + 2.25) * sp
+    fig, ax = plt.subplots(figsize=(width, 1.0 + 1.1 * (h_up + h_down)))
+    ax.set_axis_off()
+    pad = 0.18 * (hi - lo) + 0.6  # room for the method labels
+    ax.set_xlim(lo - pad, hi + pad)
+    ax.set_ylim(-h_down, h_up)
+    line = dict(color="black", lw=0.8)
+
+    # Rank axis with integer ticks.
+    ax.plot([lo, hi], [0, 0], **line)
+    for x in range(lo, hi + 1):
+        ax.plot([x, x], [0, tick], **line)
+        ax.text(x, 3 * tick, str(x), ha="center", va="bottom", fontsize=9)
+
+    # Critical difference bar.
+    y_cd = 1.75 * sp
+    ax.plot([lo, lo + cd], [y_cd, y_cd], **line)
+    for x in (lo, lo + cd):
+        ax.plot([x, x], [y_cd - tick / 2, y_cd + tick / 2], **line)
+    ax.text(lo + cd / 2, y_cd + tick, f"CD = {cd:.2f}", ha="center", va="bottom", fontsize=9)
+
+    # Methods: better half labelled on the left, worse half on the right.
+    for i in range(k):
+        left = i < n_left
+        y = -sp * ((i + 1 if left else k - i) + 2)
+        ax.plot([r[i], r[i]], [0, y], **line)
+        ax.plot([r[i], lo - 0.1875 if left else hi + 0.1875], [y, y], **line)
+        ax.text(lo - 0.25 if left else hi + 0.25, y, f"{names[i]} ({r[i]:.2f})",
+                ha="right" if left else "left", va="center", fontsize=9)
+
+    # Groups whose mean ranks are not significantly different.
+    for (i, j), level in zip(spans, levels):
+        y = -sp * (0.5 + level / step)
+        ax.plot([r[i] - 0.025, r[j] + 0.025], [y, y], color="black", lw=3,
+                solid_capstyle="butt")
+
+    if title:
+        ax.set_title(title, fontsize=10)
+    fig.tight_layout()
+    return fig
+
+
+def plot_rank_heatmap(
+    ranks: pd.DataFrame,
+    difficulty: pd.Series | None = None,
+    columns: list[str] | None = None,
+    cell: tuple[float, float] = (0.62, 0.24),
+) -> plt.Figure:
+    """Per-instance ranks as a heatmap (rows = instances, columns = optimizers).
+
+    Parameters
+    ----------
+    ranks : pd.DataFrame
+        Output of ``rank_matrix``: index = (scenario, instance) or instance,
+        columns = optimizer keys, cells = rank (1 = best).
+    difficulty : pd.Series, optional
+        Value per instance (same index) used to sort rows, highest first, and
+        shown next to each instance ID, e.g. Random's final regret.
+    columns : list of str, optional
+        Column order; default sorts by this table's mean rank (best left).
+    cell : tuple of float, default (0.62, 0.24)
+        Cell width and height in inches.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The heatmap.
+    """
+    cols = columns if columns is not None else list(ranks.mean(axis=0).sort_values().index)
+    ranks = ranks[cols]
+    if difficulty is not None:
+        ranks = ranks.loc[difficulty.sort_values(ascending=False).index]
+    n, k = ranks.shape
+    values = ranks.to_numpy()
+
+    blues = matplotlib.colormaps["Blues"](np.linspace(0.12, 0.95, k))[::-1]   # rank 1 darkest
+    cmap = ListedColormap(blues)
+    norm = BoundaryNorm(np.arange(0.5, k + 1.5), cmap.N)
+
+    fig, ax = plt.subplots(figsize=(1.9 + cell[0] * k, 1.4 + cell[1] * n))
+    im = ax.imshow(values, cmap=cmap, norm=norm, aspect="auto")
+    for (i, j), v in np.ndenumerate(values):
+        ax.text(j, i, f"{v:g}" if v == int(v) else f"{v:.1f}", ha="center", va="center",
+                fontsize=7, color="white" if v <= k / 2 else "black")
+
+    names = [STYLES[c].label if c in STYLES else c for c in cols]
+    ax.set_xticks(range(k), names, rotation=45, ha="right", fontsize=8)
+    rows = []
+    for idx in ranks.index:
+        inst = idx[-1] if isinstance(idx, tuple) else idx
+        rows.append(f"{inst} ({difficulty.loc[idx]:.2f})" if difficulty is not None else str(inst))
+    ax.set_yticks(range(n), rows, fontsize=7)
+    ax.set_ylabel("Instance (Random's final regret)" if difficulty is not None else "Instance",
+                  fontsize=8)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    cbar = fig.colorbar(im, ax=ax, ticks=range(1, k + 1), fraction=0.04, pad=0.02)
+    cbar.set_label("Rank (1 = best)", fontsize=8)
+    cbar.ax.tick_params(labelsize=7)
+    cbar.ax.invert_yaxis()                                  # rank 1 at the top
+    fig.tight_layout()
     return fig

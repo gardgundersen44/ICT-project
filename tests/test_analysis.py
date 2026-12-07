@@ -24,6 +24,12 @@ from src.analysis import (
     load_runs,
     normalized_regret,
     to_grid,
+    friedman_test,
+    nemenyi_cd,
+    rank_matrix,
+    cd_groups,
+    holm,
+    wilcoxon_holm
 )
 
 COLUMNS = [
@@ -849,3 +855,76 @@ def test_best_below_top_never_reached_top(tmp_path: Path) -> None:
 def test_best_below_top_legacy_files_count_as_top(tmp_path: Path) -> None:
     write_run(tmp_path, [80.0, 85.0], legacy=True)
     assert not best_below_top(load_runs(tmp_path))["below_top"].any()
+
+def test_friedman_matches_hand_computation() -> None:
+    # 3 instances, 3 methods; ranks per row: (1, 2, 3), (1, 3, 2), (2, 1, 3)
+    values = pd.DataFrame([[0.1, 0.2, 0.3], [0.1, 0.3, 0.2], [0.2, 0.1, 0.3]],
+                          columns=["a", "b", "c"])
+    stat, df, p = friedman_test(values)
+    # mean ranks 4/3, 2, 8/3 -> 12*3/(3*4) * (16/9 + 4 + 64/9 - 12) = 3 * 8/9
+    assert stat == pytest.approx(8 / 3)
+    assert df == 2
+
+
+def test_ties_get_average_rank() -> None:
+    values = pd.DataFrame([[0.1, 0.1, 0.3]], columns=["a", "b", "c"])
+    assert rank_matrix(values).iloc[0].tolist() == [1.5, 1.5, 3.0]
+
+
+def test_nemenyi_cd_matches_scmamp_formula() -> None:
+    # k = 8, N = 34: q_0.95(8, 264)/sqrt(2) = 3.0554 -> CD = 1.8152
+    assert nemenyi_cd(8, 34) == pytest.approx(1.8152, abs=1e-4)
+
+
+def test_cd_groups() -> None:
+    ranks = pd.Series({"a": 1.0, "b": 1.5, "c": 3.0, "d": 3.4})
+    assert cd_groups(ranks, cd=1.0) == [("a", "b"), ("c", "d")]
+    # a reaches c (2.0 < 2.2) but not d (2.4); b reaches d (1.9): two overlapping bars.
+    assert cd_groups(ranks, cd=2.2) == [("a", "b", "c"), ("b", "c", "d")]
+    # a reaches d (2.4 < 2.5): one bar covers everything.
+    assert cd_groups(ranks, cd=2.5) == [("a", "b", "c", "d")]
+
+def test_holm_hand_example() -> None:
+    # m = 3: sorted 0.01, 0.02, 0.04 -> 0.03, 0.04, 0.04 (max-accumulated)
+    adjusted = holm(np.array([0.04, 0.01, 0.02]))
+    assert adjusted == pytest.approx([0.04, 0.03, 0.04])
+
+
+def test_holm_caps_at_one() -> None:
+    assert holm(np.array([0.5, 0.6])).max() == 1.0
+
+
+def test_wilcoxon_holm_detects_dominance() -> None:
+    rng = np.random.default_rng(0)
+    base = rng.uniform(0.1, 0.5, size=20)
+    values = pd.DataFrame({"good": base - 0.05, "bad": base + 0.05,
+                           "same": base + rng.normal(0, 1e-3, 20)})
+    out = wilcoxon_holm(values).set_index(["a", "b"])
+    assert out.loc[("good", "bad"), "significant"]
+    assert out.loc[("good", "bad"), "wins_a"] == 20
+    
+def _two_eval_run() -> pd.DataFrame:
+    """One run: a good value at epoch 2, then a worse one at epoch 52."""
+    base = {"scenario": "lcbench", "instance": "1", "optimizer": "x", "seed": 0,
+            "budget": 2, "z_max": 52, "minimize": True}
+    return pd.DataFrame([
+        {**base, "t": 1, "fidelity": 2, "value": 0.1, "spent": 2 / 52},
+        {**base, "t": 2, "fidelity": 52, "value": 0.3, "spent": 2 / 52 + 1},
+        {**base, "t": 3, "fidelity": 2, "value": 0.05, "spent": 4 / 52 + 1},
+    ])
+
+
+def test_incumbent_all_counts_every_fidelity() -> None:
+    inc = incumbent_traces(_two_eval_run(), fidelity="all")["incumbent"].tolist()
+    assert inc == [0.1, 0.1, 0.05]
+
+
+def test_incumbent_top_counts_only_top_fidelity() -> None:
+    inc = incumbent_traces(_two_eval_run(), fidelity="top")["incumbent"].tolist()
+    assert np.isnan(inc[0])           # no epoch-52 evaluation yet
+    assert inc[1:] == [0.3, 0.3]      # the later epoch-2 value 0.05 does not count
+
+
+def test_incumbent_rejects_unknown_fidelity() -> None:
+    with pytest.raises(ValueError):
+        incumbent_traces(_two_eval_run(), fidelity="low")

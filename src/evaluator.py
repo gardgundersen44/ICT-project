@@ -1,10 +1,16 @@
+"""
+cost_scale: float
+    Multiplier on every call's cost; 1 except for Random ×4, YAHPO's randomx4: 4× the evaluations at ¼ cost each."
+"""
+
+
 import math
 
 from yahpo_gym import BenchmarkSet
 from src.suite import Task, ScenarioSpec
 from ConfigSpace import ConfigurationSpace, UniformIntegerHyperparameter
 
-COST_RULE = "full" # every call costs z / z_max
+COST_RULE = "full" # every call costs cost_scale * z / z_max (no credit for earlier rungs)
 FIDELITY_ROUNDING = "round_half_even" # integer fidelities (for lcbench and nb301) follow int(round(z))
 BUDGET_TOL = 1e-9
 """Tolerance for budget comparisons; absorbs float error from summing fractional costs."""
@@ -13,7 +19,10 @@ class BudgetExhausted(Exception):
     """Raised when an evaluation exceeds the budget."""
 
 class Evaluator:
-    def __init__(self, bench: BenchmarkSet, task: Task, spec: ScenarioSpec) -> None:
+    def __init__(self, bench: BenchmarkSet, task: Task, spec: ScenarioSpec, cost_scale: float = 1.0) -> None:
+        if not (math.isfinite(cost_scale) and 0 < cost_scale <= 1):
+            raise ValueError(f"cost_scale must be in (0, 1], got {cost_scale!r}.")
+        self.cost_scale = cost_scale
         self.instance_param = bench.config.instance_names
         self.instance = task.instance
         bench.set_instance(self.instance)
@@ -38,6 +47,11 @@ class Evaluator:
 
     @property
     def remaining(self) -> float:
+        """Budget left, in full-evaluation units (not calls).
+
+        Equals the number of calls left only at full fidelity with
+        ``cost_scale == 1``.
+        """
         return self.budget - self.spent
 
     def _resolve(self, fidelity: float | None) -> tuple[int | float, float]:
@@ -53,7 +67,7 @@ class Evaluator:
                     f"[{self.z_min}, {self.z_max}] for {self.fidelity_name!r}."
                 )
         
-        return z, z / self.z_max
+        return z, self.cost_scale * (z / self.z_max)
 
     def can_afford(self, fidelity: float | None = None) -> bool:
         if self.exhausted:
