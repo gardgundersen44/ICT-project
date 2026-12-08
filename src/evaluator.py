@@ -53,6 +53,12 @@ class Evaluator:
         ``cost_scale == 1``.
         """
         return self.budget - self.spent
+    
+    @property
+    def n_objectives(self) -> int:
+        """Number of objectives returned by ``evaluate``."""
+        return len(self.metrics)
+    
 
     def _resolve(self, fidelity: float | None) -> tuple[int | float, float]:
         if fidelity is None:

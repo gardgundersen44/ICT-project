@@ -496,3 +496,7 @@ def test_cost_scale_invalid_rejected_before_side_effects(bad: float) -> None:
     with pytest.raises(ValueError, match="cost_scale"):
         Evaluator(bench, SimpleNamespace(instance=INSTANCE), spec, cost_scale=bad)
     assert bench.instance is None
+    
+    def test_n_objectives() -> None:
+        ev, _ = make_evaluator()
+        assert ev.n_objectives == 1

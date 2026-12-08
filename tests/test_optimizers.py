@@ -8,7 +8,9 @@ its class attributes:
 - ``multi_fidelity``: whether it passes a ``fidelity`` to ``evaluate``;
 - ``supports_conditionals`` (optional, default ``True``): whether it can
   search a conditional space. Optimizers that cannot (e.g. Syne Tune's
-  BOHB this semester) are tested on a flat space instead.
+  BOHB this semester) are tested on a flat space instead;
+- ``cost_scale`` (optional, default ``1.0``): multiplier on every call's
+  cost (Random x4: 0.25), passed to the evaluator as ``run_job`` does.
 
 Sections
 --------
@@ -16,18 +18,18 @@ Sections
 2. Contract tests, parametrized over the registry.
 3. Multi-fidelity contract tests.
 4. Optimizer-specific tests (behaviour unique to one method).
-5. One YAHPO smoke test per optimizer (skipped without data).
+5. YAHPO smoke tests, single- and multi-objective (skipped without data).
 
 Slow tests are marked ``@pytest.mark.slow`` and deselected by default
 (see ``[tool.pytest.ini_options]`` in ``pyproject.toml``); run them with
 ``pytest -m slow``, or everything with ``pytest -m ""``.
 """
 
+import json
 import math
 import os
 from pathlib import Path
 from typing import Any
-import json
 
 import pytest
 from ConfigSpace import Configuration, ConfigurationSpace
@@ -63,6 +65,11 @@ RANDOM_NAME = "rnd"
 RANDOM_X4_NAME = "rnd-x4"
 OPTUNA_FF_NAME = "optuna-FF"
 SMAC_FF_NAME = "smac-FF"
+NSGA2_NAME = "optuna-NSGA2"
+MOTPE_NAME = "optuna-MOTPE"
+
+# Float hyperparameters of the conditional test space (used to detect inheritance).
+FLOAT_PARAMS = ("a.x", "b.y", "b.z")
 
 
 def conditional(name: str) -> bool:
@@ -73,6 +80,11 @@ def conditional(name: str) -> bool:
 def cost_scale(name: str) -> float:
     """Cost multiplier the real ``run_job`` passes to the Evaluator for ``name``."""
     return float(getattr(OPTIMIZERS[name], "cost_scale", 1.0))
+
+
+def supported_n_obj(name: str) -> int:
+    """An objective count the optimizer supports (1 if it can, else 2)."""
+    return 1 if OPTIMIZERS[name].single_objective else 2
 
 
 # --------------------------------------------------------------------------
@@ -147,10 +159,10 @@ class FakeEvaluator:
     """Stand-in for ``src.evaluator.Evaluator`` with no YAHPO dependency.
 
     Same public interface and semantics as the real one: an integer
-    fidelity ``epoch`` in [1, 52], rounding half to even, cost ``z / 52``
-    per call, ``can_afford``, ``BudgetExhausted`` at the first overshoot
-    (and on every call after it), an instance check on the constant, and
-    minimization-oriented return values.
+    fidelity ``epoch`` in [1, 52], rounding half to even, cost
+    ``cost_scale * z / 52`` per call, ``can_afford``, ``BudgetExhausted`` at
+    the first overshoot (and on every call after it), an instance check on
+    the constant, ``n_objectives``, and minimization-oriented return values.
     """
 
     fidelity_name = FIDELITY
@@ -256,15 +268,16 @@ COND_IDS = [f"{n}-{k}obj" for n, k in COND_CASES]
 
 @pytest.mark.parametrize("name", list(OPTIMIZERS))
 def test_flags(name: str) -> None:
-    """Capability flags are booleans and at least one objective flag is true."""
+    """Capability flags are booleans, at least one objective flag is true,
+    and an optional cost scale lies in (0, 1]."""
     cls = OPTIMIZERS[name]
-    scale = getattr(cls, "cost_scale", 1.0)
-    assert isinstance(scale, float) and 0 < scale <= 1
     assert isinstance(cls.single_objective, bool)
     assert isinstance(cls.multi_objective, bool)
     assert isinstance(cls.multi_fidelity, bool)
     assert isinstance(getattr(cls, "supports_conditionals", True), bool)
     assert cls.single_objective or cls.multi_objective
+    scale = getattr(cls, "cost_scale", 1.0)
+    assert isinstance(scale, float) and 0 < scale <= 1
 
 
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
@@ -280,10 +293,17 @@ def test_small_budgets(name: str, budget: int) -> None:
     assert_budget_used(name, run(name, budget=budget), budget)
 
 
+@pytest.mark.parametrize("name", MULTI)
+@pytest.mark.parametrize("budget", [1, 3, 7])
+def test_small_budgets_multi_objective(name: str, budget: int) -> None:
+    """Budgets below NSGA-II's first generation or TPE's startup still work."""
+    assert_budget_used(name, run(name, budget=budget, n_objectives=2), budget)
+
+
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
 def test_returns_nothing(name: str, n_obj: int) -> None:
     """Results live in the evaluator's archive, not in a return value."""
-    evaluator = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
+    evaluator = make_fake(name, n_objectives=n_obj)
     assert OPTIMIZERS[name]().optimize(evaluator, 0) is None
 
 
@@ -293,6 +313,12 @@ def test_configs_are_valid(name: str, n_obj: int) -> None:
     space = make_space() if conditional(name) else make_flat_space()
     for entry in run(name, n_objectives=n_obj).archive:
         space.check_configuration(Configuration(space, values=entry["config"]))
+
+
+@pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
+def test_values_have_one_entry_per_objective(name: str, n_obj: int) -> None:
+    """Every archived evaluation carries exactly ``n_obj`` values."""
+    assert all(len(e["values"]) == n_obj for e in run(name, n_objectives=n_obj).archive)
 
 
 @pytest.mark.parametrize(("name", "n_obj"), CASES, ids=CASE_IDS)
@@ -319,9 +345,9 @@ def test_fresh_instance_per_run(name: str, n_obj: int) -> None:
     keeps state on ``self`` would silently break if that ever changed.
     """
     optimizer = OPTIMIZERS[name]()
-    first = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
+    first = make_fake(name, n_objectives=n_obj)
     optimizer.optimize(first, 5)
-    second = FakeEvaluator(n_objectives=n_obj, conditional=conditional(name))
+    second = make_fake(name, n_objectives=n_obj)
     optimizer.optimize(second, 5)
     assert first.archive == second.archive
 
@@ -337,9 +363,25 @@ def test_explores_both_branches(name: str, n_obj: int) -> None:
 def test_full_fidelity_optimizers_use_full_fidelity(name: str) -> None:
     """Full-fidelity optimizers never pass a fidelity: every call is epoch 52,
     charged ``cost_scale`` (1 except for Random x4)."""
-    archive = run(name).archive
+    archive = run(name, n_objectives=supported_n_obj(name)).archive
     assert {e["fidelity"] for e in archive} == {Z_MAX}
     assert {e["cost"] for e in archive} == {cost_scale(name)}
+
+
+@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
+def test_settings_are_json_serializable(key: str) -> None:
+    """``settings`` is a non-empty dict that survives the JSON round trip used by write_result."""
+    settings = OPTIMIZERS[key]().settings
+    assert isinstance(settings, dict) and settings
+    assert all(isinstance(k, str) for k in settings)
+    restored = json.loads(json.dumps(settings))  # TypeError on classes, sets, etc.
+    assert set(restored) == set(settings)
+
+
+@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
+def test_settings_identical_across_instances(key: str) -> None:
+    """Two fresh instances report the same settings (no per-instance or random state)."""
+    assert OPTIMIZERS[key]().settings == OPTIMIZERS[key]().settings
 
 
 # --------------------------------------------------------------------------
@@ -388,6 +430,8 @@ def _best(name: str, seed: int, budget: int) -> float:
     return min(e["values"][0] for e in run(name, seed=seed, budget=budget).archive)
 
 
+# --- Optuna TPE (single-objective) ---
+
 @pytest.mark.skipif(OPTUNA_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
                     reason="registry names differ")
 def test_optuna_ff_beats_random_on_smooth_objective() -> None:
@@ -412,6 +456,8 @@ def test_optuna_ff_concentrates_after_startup() -> None:
         late.append(sum(values[-10:]) / 10)
     assert sum(late) / len(late) < sum(early) / len(early)
 
+
+# --- SMAC (single-objective) ---
 
 @pytest.mark.slow
 @pytest.mark.skipif(SMAC_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
@@ -450,63 +496,7 @@ def test_smac_ff_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert set(glob.glob(pattern)) == before
 
 
-# --------------------------------------------------------------------------
-# 5. YAHPO smoke test (skipped without data)
-# --------------------------------------------------------------------------
-
-DATA_PATH = Path(os.environ.get("STRATA_DATA_PATH", "../yahpo_data"))
-
-
-@pytest.mark.skipif(not DATA_PATH.exists(), reason="YAHPO data not available")
-@pytest.mark.parametrize("name", SINGLE)
-def test_yahpo_smoke(name: str, tmp_path: Path) -> None:
-    """A tiny lcbench run through the real Evaluator.
-
-    Adapt the CLI arguments if your argument names or defaults differ.
-    """
-    from yahpo_gym import BenchmarkSet, local_config
-
-    from src.evaluator import Evaluator
-    from src.setup_cli import parse_args
-    from src.suite import resolve_suite
-
-    local_config.init_config()
-    local_config.set_data_path(str(DATA_PATH))
-    args = parse_args([
-        "--scenario", "lcbench",
-        "--instances", "3945",
-        "--objectives", "accuracy",
-        "--optimizers", name,
-        "--budget-size", "8",
-        "--out-path", str(tmp_path / "out"),
-        "--data-path", str(DATA_PATH),
-    ])
-    suite = resolve_suite(args)
-    task = suite.tasks[0]
-    evaluator = Evaluator(BenchmarkSet(task.scenario), task, suite.scenarios[task.scenario],
-                          cost_scale=cost_scale(name))
-
-    OPTIMIZERS[name]().optimize(evaluator, 0)
-
-    assert_budget_used(name, evaluator, 8)
-    assert all(len(entry["values"]) == 1 for entry in evaluator.archive)
-
-
-@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
-def test_settings_are_json_serializable(key: str) -> None:
-    """``settings`` is a non-empty dict that survives the JSON round trip used by write_result."""
-    settings = OPTIMIZERS[key]().settings
-    assert isinstance(settings, dict) and settings
-    assert all(isinstance(k, str) for k in settings)
-    restored = json.loads(json.dumps(settings))  # TypeError on classes, sets, etc.
-    assert set(restored) == set(settings)
-
-
-@pytest.mark.parametrize("key", sorted(OPTIMIZERS))
-def test_settings_identical_across_instances(key: str) -> None:
-    """Two fresh instances report the same settings (no per-instance or random state)."""
-    assert OPTIMIZERS[key]().settings == OPTIMIZERS[key]().settings
-
+# --- Random x4 ---
 
 @pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
                     reason="registry names differ")
@@ -527,3 +517,102 @@ def test_random_x4_extends_random_with_same_seed() -> None:
 @pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS, reason="registry name differs")
 def test_random_x4_settings_record_scale() -> None:
     assert OPTIMIZERS[RANDOM_X4_NAME]().settings["cost_scale"] == 0.25
+
+
+# --- NSGA-II ---
+
+@pytest.mark.skipif(NSGA2_NAME not in OPTIMIZERS, reason="registry name differs")
+def test_nsga2_settings() -> None:
+    """Population 20 (close to YAHPO's MIES, mu = 21), other operators at Optuna's defaults."""
+    settings = OPTIMIZERS[NSGA2_NAME]().settings
+    assert settings["population_size"] == 20
+    assert settings["crossover_prob"] == 0.9
+    assert settings["swapping_prob"] == 0.5
+
+
+@pytest.mark.skipif(NSGA2_NAME not in OPTIMIZERS, reason="registry name differs")
+def test_nsga2_offspring_inherit_parent_values() -> None:
+    """After the random first generation, children reuse exact parent values.
+
+    Random sampling never reproduces a float exactly, so an offspring float
+    equal to a first-generation value can only come from crossover: the
+    genetic operators are active. (Exact copies of whole parents are
+    possible by chance, so the test checks inheritance, not novelty.)
+    """
+    archive = run(NSGA2_NAME, budget=60, n_objectives=2).archive
+    first, later = archive[:20], archive[20:]
+    assert len(later) == 40
+    parent_values = {(p, e["config"][p]) for e in first for p in FLOAT_PARAMS if p in e["config"]}
+    inherited = sum(
+        any((p, c["config"][p]) in parent_values for p in FLOAT_PARAMS if p in c["config"])
+        for c in later
+    )
+    assert inherited > 0
+
+
+# --- MOTPE ---
+
+@pytest.mark.skipif(MOTPE_NAME not in OPTIMIZERS or OPTUNA_FF_NAME not in OPTIMIZERS,
+                    reason="registry names differ")
+def test_motpe_matches_optuna_ff_settings() -> None:
+    """MOTPE uses the same TPE settings as optuna-FF, so the two are comparable."""
+    motpe = OPTIMIZERS[MOTPE_NAME]().settings
+    tpe = OPTIMIZERS[OPTUNA_FF_NAME]().settings
+    for key in ("sampler", "n_startup_trials", "multivariate", "constant_liar"):
+        assert motpe[key] == tpe[key]
+
+
+# --------------------------------------------------------------------------
+# 5. YAHPO smoke tests (skipped without data)
+# --------------------------------------------------------------------------
+
+DATA_PATH = Path(os.environ.get("STRATA_DATA_PATH", "../yahpo_data"))
+
+
+def _real_evaluator(name: str, objectives: list[str], budget: int, tmp_path: Path):
+    """A real Evaluator on lcbench 3945, built as ``run_job`` builds it.
+
+    Adapt the CLI arguments if your argument names or defaults differ.
+    """
+    from yahpo_gym import BenchmarkSet, local_config
+
+    from src.evaluator import Evaluator
+    from src.setup_cli import parse_args
+    from src.suite import resolve_suite
+
+    local_config.init_config()
+    local_config.set_data_path(str(DATA_PATH))
+    args = parse_args([
+        "--scenario", "lcbench",
+        "--instances", "3945",
+        "--objectives", *objectives,
+        "--optimizers", name,
+        "--budget-size", str(budget),
+        "--out-path", str(tmp_path / "out"),
+        "--data-path", str(DATA_PATH),
+    ])
+    suite = resolve_suite(args)
+    task = suite.tasks[0]
+    return Evaluator(BenchmarkSet(task.scenario), task, suite.scenarios[task.scenario],
+                     cost_scale=cost_scale(name))
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="YAHPO data not available")
+@pytest.mark.parametrize("name", SINGLE)
+def test_yahpo_smoke(name: str, tmp_path: Path) -> None:
+    """A tiny single-objective lcbench run through the real Evaluator."""
+    evaluator = _real_evaluator(name, ["accuracy"], 8, tmp_path)
+    OPTIMIZERS[name]().optimize(evaluator, 0)
+    assert_budget_used(name, evaluator, 8)
+    assert all(len(entry["values"]) == 1 for entry in evaluator.archive)
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="YAHPO data not available")
+@pytest.mark.parametrize("name", MULTI)
+def test_yahpo_smoke_multi_objective(name: str, tmp_path: Path) -> None:
+    """A tiny two-objective lcbench run (accuracy + cross-entropy) through the real Evaluator."""
+    evaluator = _real_evaluator(name, ["accuracy", "logloss"], 8, tmp_path)
+    assert evaluator.n_objectives == 2
+    OPTIMIZERS[name]().optimize(evaluator, 0)
+    assert_budget_used(name, evaluator, 8)
+    assert all(len(entry["values"]) == 2 for entry in evaluator.archive)

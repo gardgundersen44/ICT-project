@@ -8,6 +8,7 @@ from optimizers.smac_mf import SMACHyperband, SMACHB
 from optimizers.optuna_tpe import OptunaTPE
 from optimizers.dehb_mf import DEHBOptimizer
 from optimizers.synetune_bohb import SynetuneBOHB
+from optimizers.optuna_mo import OptunaNSGA2, OptunaMOTPE
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +24,9 @@ OPTIMIZERS = {
     "smac-HB": SMACHB,
     "optuna-TPE": OptunaTPE,
     "dehb": DEHBOptimizer,
-    "bohb": SynetuneBOHB
+    "bohb": SynetuneBOHB,
+    "optuna-NSGA2": OptunaNSGA2,
+    "optuna-MOTPE": OptunaMOTPE
 }
 
 def non_negative(seed):
