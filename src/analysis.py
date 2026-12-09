@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from itertools import combinations
+from collections.abc import Iterator
 
 import pandas as pd
 import numpy as np
@@ -9,36 +10,56 @@ from scipy.stats import chi2, studentized_range, wilcoxon
 KEYS = ["scenario", "instance", "optimizer", "seed"]
 GROUP_INSTANCE = ["optimizer", "frac"]
 GROUP_SEED = ["scenario", "instance", "optimizer", "frac"]
-GRID_COLUMNS = ["incumbent", "incumbent_raw", "regret"]
+GRID_COLUMNS = ["incumbent", "incumbent_raw", "regret", "hv", "hvi"]
 SPENT_TOL = 1e-9
 
-def load_runs(run_dir: Path) -> pd.DataFrame:
+
+def iter_results(run_dir: Path) -> Iterator[tuple[Path, dict, list[dict]]]:
+    """Yield ``(file, meta, archive)`` for every result file, after basic checks.
+
+    Parameters
+    ----------
+    run_dir : Path
+        Experiment folder (searched recursively for ``seed_*.json``).
+
+    Yields
+    ------
+    tuple of (Path, dict, list of dict)
+        File path, its ``meta`` and its ``archive``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there are no result files.
+    ValueError
+        On an empty archive, a budget overrun, at least one full evaluation
+        left unused, or archive indices that are not 0..n-1.
+    """
     files = sorted(run_dir.rglob("seed_*.json"))
     if not files:
         raise FileNotFoundError(f"No result files under {run_dir!r}")
-    
-    rows: list[dict] = []
     for file in files:
         with file.open(encoding="utf-8") as f:
             data = json.load(f)
-            
         meta, archive = data["meta"], data["archive"]
-        
-        if len(meta["metrics"]) != 1:
-            raise ValueError(f"{file}: expected a single objective, got {len(meta['metrics'])}.")
-       
         if not archive:
             raise ValueError(f"{file}: empty archive.")
-        spent = archive[-1]["spent"]
-        left = meta["budget"] - spent
-        if left < -1e-9:
-            raise ValueError(f"{file}: spent {spent:.6f} exceeds budget {meta['budget']}.")
-        if left >= 1 - 1e-9:
+        left = meta["budget"] - archive[-1]["spent"]
+        if left < -SPENT_TOL:
+            raise ValueError(f"{file}: spent {archive[-1]['spent']:.6f} exceeds budget {meta['budget']}.")
+        if left >= 1 - SPENT_TOL:
             raise ValueError(f"{file}: {left:.4f} of budget {meta['budget']} left unused.")
-            
-        if [entry["index"] for entry in archive] != list(range(len(archive))):
+        if [e["index"] for e in archive] != list(range(len(archive))):
             raise ValueError(f"{file}: archive indices are not 0..{len(archive) - 1}.")
-        
+        yield file, meta, archive
+
+
+def load_runs(run_dir: Path) -> pd.DataFrame:
+    """Single-objective runs as one row per evaluation (see ``iter_results`` for checks)."""
+    rows: list[dict] = []
+    for file, meta, archive in iter_results(run_dir):
+        if len(meta["metrics"]) != 1:
+            raise ValueError(f"{file}: expected a single objective, got {len(meta['metrics'])}.")
         metric = meta["metrics"][0]
         for entry in archive:
             rows.append({
@@ -60,11 +81,13 @@ def load_runs(run_dir: Path) -> pd.DataFrame:
     check_unique_runs(df)
     return df.sort_values([*KEYS, "t"]).reset_index(drop=True)
 
+
 def check_unique_runs(df: pd.DataFrame) -> None:    
     dup = df.duplicated(subset=[*KEYS, "t"], keep=False)
     if dup.any():
         runs = df.loc[dup, KEYS].drop_duplicates().to_dict("records")
         raise ValueError(f"Duplicate runs: {runs}")
+
 
 def check_complete(df: pd.DataFrame) -> None:
     runs = df[KEYS + ["budget", "metric", "minimize"]].drop_duplicates()
@@ -103,6 +126,7 @@ def check_complete(df: pd.DataFrame) -> None:
     if problems:
         raise ValueError("Incomplete experiment:\n  " + "\n  ".join(problems))
 
+
 def to_grid(traces: pd.DataFrame) -> pd.DataFrame:
     """Map each run's incumbent to a common budget grid b = k/B for k = 1, 2, ..., B"""
     cols = [c for c in GRID_COLUMNS if c in traces.columns]
@@ -122,6 +146,7 @@ def to_grid(traces: pd.DataFrame) -> pd.DataFrame:
         blocks.append(block)
     return pd.concat(blocks, ignore_index=True)
 
+
 def best_below_top(df: pd.DataFrame) -> pd.DataFrame:
     """Per run: is the best value over all fidelities better than the best at z_max?"""
     df = df.copy()
@@ -134,6 +159,7 @@ def best_below_top(df: pd.DataFrame) -> pd.DataFrame:
     out["gap"] = out["best_top"] - out["best_all"]
     out["below_top"] = out["best_top"].isna() | (out["gap"] > 0)
     return out.reset_index()
+
 
 def incumbent_traces(df: pd.DataFrame, fidelity: str = "all") -> pd.DataFrame:
     """Running best loss per run.
@@ -171,6 +197,7 @@ def incumbent_traces(df: pd.DataFrame, fidelity: str = "all") -> pd.DataFrame:
     df["frac"] = df["spent"] / df["budget"]
     return df
 
+
 def normalized_regret(traces: pd.DataFrame) -> pd.DataFrame:
     traces = traces.copy()
     by_instance = traces.groupby(["scenario", "instance"])["loss"]
@@ -185,10 +212,27 @@ def normalized_regret(traces: pd.DataFrame) -> pd.DataFrame:
     traces["regret"] = (traces["incumbent"] - best) / span
     return traces
 
-def instance_ranks(traces: pd.DataFrame) -> pd.DataFrame:
-    seed_mean = traces.groupby(["scenario", "instance", "optimizer", "frac"])["incumbent"].mean()
+
+def instance_ranks(traces: pd.DataFrame, value: str = "incumbent") -> pd.DataFrame:
+    """Rank optimizers per instance and budget point on the seed mean of ``value``.
+
+    Parameters
+    ----------
+    traces : pd.DataFrame
+        Gridded traces (output of ``to_grid``).
+    value : str, default "incumbent"
+        Column to rank, lower is better: "incumbent" (single-objective loss)
+        or "hvi" (multi-objective).
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns scenario, instance, frac, optimizer, rank (1 = best, ties averaged).
+    """
+    seed_mean = traces.groupby(["scenario", "instance", "optimizer", "frac"])[value].mean()
     ranks = seed_mean.groupby(level=["scenario", "instance", "frac"]).rank(method="average")
     return ranks.rename("rank").reset_index()
+
 
 def aggregate(df: pd.DataFrame, value: str, over: str = "instance") -> pd.DataFrame:
     if value not in df.columns:
@@ -210,16 +254,19 @@ def aggregate(df: pd.DataFrame, value: str, over: str = "instance") -> pd.DataFr
     stats["se"] = stats["std"] / np.sqrt(stats["count"])
     return stats.rename(columns={"count": "n"}).reset_index()
 
+
 def at_budget(table: pd.DataFrame, frac: float) -> pd.DataFrame:
     eligible = table.loc[table["frac"] <= frac + 1e-9, "frac"]
     if eligible.empty:
         raise ValueError(f"No budget point at or below frac={frac}.")
     return table[table["frac"] == eligible.max()]
 
-def budget_table(regret_grid: pd.DataFrame, frac: float) -> pd.DataFrame:
-    """Instance x optimizer table of seed-mean regret at the last grid point <= ``frac``."""
-    at = at_budget(regret_grid, frac)
-    return at.groupby(["scenario", "instance", "optimizer"])["regret"].mean().unstack("optimizer")
+
+def budget_table(grid: pd.DataFrame, frac: float, value: str = "regret") -> pd.DataFrame:
+    """Instance x optimizer table of the seed mean of ``value`` at the last grid point <= ``frac``."""
+    at = at_budget(grid, frac)
+    return at.groupby(["scenario", "instance", "optimizer"])[value].mean().unstack("optimizer")
+
 
 def rank_matrix(values: pd.DataFrame, minimize: bool = True) -> pd.DataFrame:
     """Rank methods within each instance (1 = best, ties get the average rank).
@@ -264,6 +311,7 @@ def friedman_test(values: pd.DataFrame, minimize: bool = True) -> tuple[float, i
     mean_ranks = rank_matrix(values, minimize).mean(axis=0).to_numpy()
     stat = 12 * n / (k * (k + 1)) * (np.sum(mean_ranks**2) - k * (k + 1) ** 2 / 4)
     return float(stat), k - 1, float(chi2.sf(stat, k - 1))
+
 
 def holm(p_values: np.ndarray) -> np.ndarray:
     """Holm step-down adjusted p-values.
@@ -368,3 +416,4 @@ def cd_groups(mean_ranks: pd.Series, cd: float) -> list[tuple[str, ...]]:
             if not groups or groups[-1][1] < j:
                 groups.append((i, j))
     return [tuple(names[i : j + 1]) for i, j in groups]
+

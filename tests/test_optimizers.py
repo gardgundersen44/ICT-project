@@ -67,9 +67,7 @@ OPTUNA_FF_NAME = "optuna-FF"
 SMAC_FF_NAME = "smac-FF"
 NSGA2_NAME = "optuna-NSGA2"
 MOTPE_NAME = "optuna-MOTPE"
-
-# Float hyperparameters of the conditional test space (used to detect inheritance).
-FLOAT_PARAMS = ("a.x", "b.y", "b.z")
+PAREGO_NAME = "smac-ParEGO"
 
 
 def conditional(name: str) -> bool:
@@ -532,22 +530,28 @@ def test_nsga2_settings() -> None:
 
 @pytest.mark.skipif(NSGA2_NAME not in OPTIMIZERS, reason="registry name differs")
 def test_nsga2_offspring_inherit_parent_values() -> None:
-    """After the random first generation, children reuse exact parent values.
+    """On a flat space (like lcbench), children reuse parent values: crossover is active.
 
-    Random sampling never reproduces a float exactly, so an offspring float
-    equal to a first-generation value can only come from crossover: the
-    genetic operators are active. (Exact copies of whole parents are
-    possible by chance, so the test checks inheritance, not novelty.)
+    Random sampling essentially never reproduces a float to 1e-9, so a child
+    value that matches a first-generation value can only come from crossover.
+    Flat space on purpose: Optuna's NSGA-II crosses over only the intersection
+    search space (parameters present in every trial); conditional parameters
+    are sampled independently, so on a conditional space nothing is inherited.
     """
-    archive = run(NSGA2_NAME, budget=60, n_objectives=2).archive
-    first, later = archive[:20], archive[20:]
+    evaluator = FakeEvaluator(budget=60, n_objectives=2, conditional=False)
+    OPTIMIZERS[NSGA2_NAME]().optimize(evaluator, 0)
+    first, later = evaluator.archive[:20], evaluator.archive[20:]
     assert len(later) == 40
-    parent_values = {(p, e["config"][p]) for e in first for p in FLOAT_PARAMS if p in e["config"]}
-    inherited = sum(
-        any((p, c["config"][p]) in parent_values for p in FLOAT_PARAMS if p in c["config"])
-        for c in later
-    )
-    assert inherited > 0
+    params = ("a.x", "a.lr")
+    parents = {p: [e["config"][p] for e in first] for p in params}
+
+    def inherited(entry: dict[str, Any]) -> bool:
+        return any(
+            math.isclose(entry["config"][p], v, rel_tol=1e-9, abs_tol=1e-12)
+            for p in params for v in parents[p]
+        )
+
+    assert sum(inherited(e) for e in later) > 0
 
 
 # --- MOTPE ---
@@ -616,3 +620,28 @@ def test_yahpo_smoke_multi_objective(name: str, tmp_path: Path) -> None:
     OPTIMIZERS[name]().optimize(evaluator, 0)
     assert_budget_used(name, evaluator, 8)
     assert all(len(entry["values"]) == 2 for entry in evaluator.archive)
+    
+@pytest.mark.skipif(PAREGO_NAME not in OPTIMIZERS, reason="registry name differs")
+def test_parego_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Like smac-FF: SMAC's run logs go to a removed temporary directory."""
+    import glob
+    import tempfile
+
+    pattern = os.path.join(tempfile.gettempdir(), "smac_*")
+    before = set(glob.glob(pattern))
+    monkeypatch.chdir(tmp_path)
+
+    run(PAREGO_NAME, budget=8, n_objectives=2)
+
+    assert list(tmp_path.iterdir()) == []
+    assert set(glob.glob(pattern)) == before
+
+
+@pytest.mark.skipif(PAREGO_NAME not in OPTIMIZERS or SMAC_FF_NAME not in OPTIMIZERS,
+                    reason="registry names differ")
+def test_parego_matches_smac_ff_settings() -> None:
+    """Same facade, intensifier and retraining as smac-FF; only the scalarization differs."""
+    parego = OPTIMIZERS[PAREGO_NAME]().settings
+    ff = OPTIMIZERS[SMAC_FF_NAME]().settings
+    for key in ("facade", "deterministic", "max_config_calls", "retrain_after", "initial_design"):
+        assert parego[key] == ff[key]
