@@ -436,6 +436,7 @@ def plot_rank_heatmap(
     ranks: pd.DataFrame,
     difficulty: pd.Series | None = None,
     columns: list[str] | None = None,
+    difficulty_label: str = "Random's final regret",
     cell: tuple[float, float] = (0.62, 0.24),
 ) -> plt.Figure:
     """Per-instance ranks as a heatmap (rows = instances, columns = optimizers).
@@ -482,7 +483,7 @@ def plot_rank_heatmap(
         inst = idx[-1] if isinstance(idx, tuple) else idx
         rows.append(f"{inst} ({difficulty.loc[idx]:.2f})" if difficulty is not None else str(inst))
     ax.set_yticks(range(n), rows, fontsize=7)
-    ax.set_ylabel("Instance (Random's final regret)" if difficulty is not None else "Instance",
+    ax.set_ylabel(f"Instance ({difficulty_label})" if difficulty is not None else "Instance",
                   fontsize=8)
     ax.tick_params(length=0)
     for spine in ax.spines.values():

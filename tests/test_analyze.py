@@ -1,6 +1,7 @@
 """Smoke test for analyze.py: a small complete experiment produces all outputs."""
 
 from pathlib import Path
+import json
 
 import pandas as pd
 import pytest
@@ -18,6 +19,15 @@ EXPECTED = [
     "friedman.csv", "wilcoxon_025.csv", "wilcoxon_100.csv",
     "cd_025.pdf", "cd_025.png", "cd_100.pdf", "cd_100.png",
     # per-instance ranks
+    "ranks_025.csv", "ranks_100.csv",
+    "heatmap_025.pdf", "heatmap_025.png", "heatmap_100.pdf", "heatmap_100.png",
+]
+
+EXPECTED_MO = [
+    "hvi.pdf", "hvi.png", "hvi_per_instance.pdf", "hvi_per_instance.png",
+    "rank.pdf", "rank.png", "summary.csv", "per_seed.csv",
+    "friedman.csv", "wilcoxon_025.csv", "wilcoxon_100.csv",
+    "cd_025.pdf", "cd_025.png", "cd_100.pdf", "cd_100.png",
     "ranks_025.csv", "ranks_100.csv",
     "heatmap_025.pdf", "heatmap_025.png", "heatmap_100.pdf", "heatmap_100.png",
 ]
@@ -53,3 +63,39 @@ def test_analyze_refuses_incomplete_experiment(tmp_path: Path, capsys) -> None:
     assert err.value.code == 1
     assert "missing seeds [1]" in capsys.readouterr().err
     assert not (tmp_path / "figures").exists()
+    
+
+def _write_mo_run(run_dir: Path, instance: str, optimizer: str, seed: int,
+                  points: list[tuple[float, float]]) -> None:
+    """One two-objective result file (accuracy max, cross-entropy min), budget = len(points)."""
+    meta = {
+        "scenario": "lcbench", "instance": instance, "optimizer": optimizer, "seed": seed,
+        "budget": len(points), "z_max": 52,
+        "metrics": [{"name": "val_accuracy", "minimize": False},
+                    {"name": "val_cross_entropy", "minimize": True}],
+    }
+    archive = [{"index": i, "fidelity": 52, "cost": 1.0, "spent": float(i + 1),
+                "config": {}, "values": [acc, ce]} for i, (acc, ce) in enumerate(points)]
+    path = run_dir / "lcbench" / instance / optimizer / f"seed_{seed}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"meta": meta, "archive": archive}), encoding="utf-8")
+
+
+def test_analyze_mo_writes_all_outputs(tmp_path: Path) -> None:
+    run_dir = tmp_path / "exp_mo"
+    good = [(80, 0.6), (85, 0.5), (90, 0.4), (92, 0.3)]
+    bad = [(70, 0.7), (75, 0.65), (78, 0.6), (79, 0.55)]
+    for inst in ("3945", "126029"):
+        for seed in (0, 1):
+            _write_mo_run(run_dir, inst, "smac-ParEGO", seed,
+                          [(a + seed, c) for a, c in good])
+            _write_mo_run(run_dir, inst, "rnd", seed,
+                          [(a + seed, c) for a, c in bad])
+    analyze.main([str(run_dir)])
+    out = run_dir / "figures"
+    assert sorted(p.name for p in out.iterdir()) == sorted(EXPECTED_MO)
+
+    summary = pd.read_csv(out / "summary.csv")
+    assert set(summary["metric"]) == {"hvi", "rank"}
+    final = summary[(summary["metric"] == "rank") & (summary["target"] == 1.0)]
+    assert final.set_index("optimizer").loc["smac-ParEGO", "mean"] == pytest.approx(1.0)

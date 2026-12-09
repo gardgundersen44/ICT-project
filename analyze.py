@@ -26,6 +26,7 @@ PNG copies are written next to each PDF for quick viewing.
 import argparse
 import sys
 from pathlib import Path
+import json
 
 import matplotlib
 
@@ -52,6 +53,7 @@ from src.analysis import (
     rank_matrix,
     wilcoxon_holm
 )
+from src.mo_analysis import hvi_traces, load_mo_runs
 from src.plotting import STYLES, plot_curve, plot_panels, plot_per_instance, plot_cd, plot_rank_heatmap
 
 SUMMARY_FRACS = (0.10, 0.25, 0.50, 1.00)
@@ -75,25 +77,26 @@ def save(fig: plt.Figure, path: Path) -> None:
     plt.close(fig)
 
 
-def summarize(regret: pd.DataFrame, ranks: pd.DataFrame) -> pd.DataFrame:
-    """Mean, SE and n of regret and rank at the summary budget points."""
+def summarize(values: pd.DataFrame, ranks: pd.DataFrame, value: str = "regret") -> pd.DataFrame:
+    """Mean, SE and n of ``value`` and rank at the summary budget points."""
     parts = []
-    for metric, table in (("regret", regret), ("rank", ranks)):
+    for metric, table in ((value, values), ("rank", ranks)):
         for frac in SUMMARY_FRACS:
             part = at_budget(table, frac).assign(metric=metric, target=frac)
             parts.append(part[["metric", "target", "frac", "optimizer", "mean", "se", "n"]])
     return pd.concat(parts, ignore_index=True)
 
 
-def per_seed(grid: pd.DataFrame) -> pd.DataFrame:
-    """Each run's incumbent (raw metric value) at the per-seed budget points."""
+def per_seed(grid: pd.DataFrame, cols: tuple[str, ...] = ("incumbent_raw", "regret")) -> pd.DataFrame:
+    """Each run's ``cols`` at the per-seed budget points."""
     parts = [at_budget(grid, frac).assign(target=frac) for frac in PER_SEED_FRACS]
-    return pd.concat(parts, ignore_index=True)[[*KEYS, "target", "frac", "incumbent_raw", "regret"]]
+    return pd.concat(parts, ignore_index=True)[[*KEYS, "target", "frac", *cols]]
 
 
 def critical_differences(
     regret_grid: pd.DataFrame,
     out: Path,
+    value: str = "regret",
     targets: tuple[float, ...] = CD_TARGETS,
     alpha: float = 0.05,
     titles: bool = False,
@@ -114,6 +117,8 @@ def critical_differences(
         Output of ``to_grid`` with a ``regret`` column.
     out : Path
         Output folder.
+    value: str
+        The name of the column that holds the performance measured being compared.
     targets : tuple of float, default (0.25, 1.0)
         Budget fractions; each uses the last grid point at or below it.
     alpha : float, default 0.05
@@ -130,7 +135,7 @@ def critical_differences(
     """
     rows = []
     for target in targets:
-        table = budget_table(regret_grid, target)
+        table = budget_table(regret_grid, target, value=value)
         n, k = table.shape
         stat, dof, p = friedman_test(table)
         cd = nemenyi_cd(k=k, n=n, alpha=alpha)
@@ -163,29 +168,19 @@ def rank_heatmaps(
     regret_grid: pd.DataFrame,
     out: Path,
     targets: tuple[float, ...] = CD_TARGETS,
+    value: str = "regret",
+    value_label: str = "regret",
 ) -> None:
-    """Per-instance rank heatmap and rank table at each budget point.
-
-    Rows are sorted by Random's final regret (same order for every target,
-    so the figures can be compared row by row).
-
-    Parameters
-    ----------
-    regret_grid : pd.DataFrame
-        Output of ``to_grid`` with a ``regret`` column.
-    out : Path
-        Output folder; writes ``heatmap_<pct>`` and ``ranks_<pct>.csv``.
-    targets : tuple of float, default (0.25, 1.0)
-        Budget fractions; each uses the last grid point at or below it.
-    """
-    final = budget_table(regret_grid, 1.0)
+    final = budget_table(regret_grid, 1.0, value=value)
     difficulty = final["rnd"] if "rnd" in final.columns else final.mean(axis=1)
     columns = list(rank_matrix(final).mean(axis=0).sort_values().index)
     for target in targets:
         tag = f"{round(target * 100):03d}"
-        ranks = rank_matrix(budget_table(regret_grid, target))
+        ranks = rank_matrix(budget_table(regret_grid, target, value=value))
         ranks.to_csv(out / f"ranks_{tag}.csv", float_format="%.4g")
-        save(plot_rank_heatmap(ranks, difficulty, columns=columns), out / f"heatmap_{tag}")
+        save(plot_rank_heatmap(ranks, difficulty, columns=columns,
+                               difficulty_label=f"Random's final {value_label}"),
+             out / f"heatmap_{tag}")
 
 
 def analyze(run_dir: Path, incumbent: str = "all") -> Path:
@@ -231,11 +226,74 @@ def analyze(run_dir: Path, incumbent: str = "all") -> Path:
     return out
 
 
+def analyze_mo(run_dir: Path) -> Path:
+    """Two-objective experiment: HVI curves, ranks, tests and heatmaps (YAHPO's analyze_mo.R).
+
+    Parameters
+    ----------
+    run_dir : Path
+        Experiment folder with two-objective result files.
+
+    Returns
+    -------
+    Path
+        The figures folder.
+    """
+    df, names = load_mo_runs(run_dir)
+    check_complete(df)
+    grid = to_grid(hvi_traces(df))
+
+    n_inst = grid[["scenario", "instance"]].drop_duplicates().shape[0]
+    hvi_seed = aggregate(grid, "hvi", over="seed")
+    if n_inst > 1:
+        hvi, band = aggregate(grid, "hvi"), "±1 SE over instances"
+    else:
+        hvi, band = hvi_seed, "±1 SE over seeds"
+    ranks = aggregate(instance_ranks(grid, value="hvi"), "rank")
+    n_opt = ranks["optimizer"].nunique()
+
+    out = run_dir / "figures"
+    out.mkdir(exist_ok=True)
+    save(plot_curve(hvi, f"Mean normalized HVI\n(lower is better;\n{band})", yscale="log"),
+         out / "hvi")
+    save(plot_curve(ranks, "Mean rank (lower is better)", start=RANK_START, ylim=(1, n_opt)),
+         out / "rank")
+    save(plot_per_instance(hvi_seed, "Normalized HVI", yscale="log"), out / "hvi_per_instance")
+
+    summarize(hvi, ranks, value="hvi").to_csv(out / "summary.csv", index=False, float_format="%.4g")
+    per_seed(grid, cols=("hv", "hvi")).to_csv(out / "per_seed.csv", index=False, float_format="%.4g")
+    if n_inst > 1:
+        critical_differences(grid, out, value="hvi").to_csv(out / "friedman.csv", index=False,
+                                                            float_format="%.4g")
+        rank_heatmaps(grid, out, value="hvi", value_label="HVI")
+
+    n_runs = df[KEYS].drop_duplicates().shape[0]
+    print(f"{run_dir}: {n_runs} runs on {n_inst} instance(s); objectives {names} "
+          f"(minimized as f1, f2; maximized ones negated).")
+    return out
+
+
+def count_objectives(run_dir: Path) -> int:
+    """Number of objectives in the experiment (from the first result file's meta)."""
+    first = next(iter(sorted(run_dir.rglob("seed_*.json"))), None)
+    if first is None:
+        raise FileNotFoundError(f"No result files under {run_dir!r}")
+    return len(json.loads(first.read_text(encoding="utf-8"))["meta"]["metrics"])
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     for run_dir in args.run_dirs:
         try:
-            out = analyze(run_dir, incumbent=args.incumbent)
+            n_obj = count_objectives(run_dir)
+            if n_obj == 1:
+                out = analyze(run_dir, incumbent=args.incumbent)
+            elif n_obj == 2:
+                if args.incumbent != "all":
+                    raise ValueError("--incumbent applies to single-objective runs only.")
+                out = analyze_mo(run_dir)
+            else:
+                raise ValueError(f"{n_obj} objectives: only 1 or 2 are supported.")
         except (FileNotFoundError, ValueError) as err:
             print(f"strata-analyze: {run_dir}: {err}", file=sys.stderr)
             sys.exit(1)
