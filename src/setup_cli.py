@@ -9,6 +9,7 @@ from optimizers.optuna_tpe import OptunaTPE
 from optimizers.dehb_mf import DEHBOptimizer
 from optimizers.synetune_bohb import SynetuneBOHB
 from optimizers.optuna_mo import OptunaNSGA2, OptunaMOTPE
+from optimizers.smac_parego import SMACParEGO
 from src.objectives import OBJECTIVES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +27,8 @@ OPTIMIZERS = {
     "dehb": DEHBOptimizer,
     "bohb": SynetuneBOHB,
     "optuna-NSGA2": OptunaNSGA2,
-    "optuna-MOTPE": OptunaMOTPE
+    "optuna-MOTPE": OptunaMOTPE,
+    "smac-ParEGO": SMACParEGO
 }
 
 def non_negative(seed):

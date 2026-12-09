@@ -75,6 +75,7 @@ def make_args(out_path: Path, **overrides) -> Namespace:
         "seeds": SEEDS,
         "overwrite": False,
         "resume": False,
+        "workers": 1,
     }
     defaults.update(overrides)
     return Namespace(**defaults)
@@ -151,14 +152,10 @@ def test_archive_values_are_raw(suite: Suite, tmp_path: Path) -> None:
 def test_progress_output(
     suite: Suite, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """One progress line per cell, numbered 1 to the total."""
+    """The run starts with one summary line: all cells to run, none skipped."""
     run_suite(suite, make_args(tmp_path / "results"))
-    lines = [ln for ln in capsys.readouterr().out.splitlines()
-             if ln.startswith("[")]
     total = len(INSTANCES) * len(SEEDS)
-    assert len(lines) == total
-    assert lines[0].startswith(f"[1/{total}]")
-    assert lines[-1].startswith(f"[{total}/{total}]")
+    assert f"{total} jobs to run, 0 skipped (already exist)." in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -206,21 +203,23 @@ def test_resume_reruns_only_missing(
     assert deleted.exists()
     assert {p: p.stat().st_mtime_ns for p in before} == before
     output = capsys.readouterr().out
-    assert output.count("skipped") == len(paths) - 1
+    assert f"1 jobs to run, {len(paths) - 1} skipped (already exist)." in output
 
 
 def test_resume_counts_skipped_cells(
     suite: Suite, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """With everything finished, --resume skips every cell."""
+    """With everything finished, --resume skips every cell and runs nothing."""
     out = tmp_path / "results"
     run_suite(suite, make_args(out))
+    before = {p: p.stat().st_mtime_ns for p in all_results(out)}
     capsys.readouterr()
+
     run_suite(suite, make_args(out, resume=True))
-    lines = [ln for ln in capsys.readouterr().out.splitlines()
-             if ln.startswith("[")]
-    assert len(lines) == len(INSTANCES) * len(SEEDS)
-    assert all("skipped" in ln for ln in lines)
+
+    total = len(INSTANCES) * len(SEEDS)
+    assert f"0 jobs to run, {total} skipped (already exist)." in capsys.readouterr().out
+    assert {p: p.stat().st_mtime_ns for p in before} == before
 
 
 def test_overwrite_removes_stale_files(suite: Suite, tmp_path: Path) -> None:
@@ -262,3 +261,24 @@ def test_without_flags_existing_files_are_rewritten(
     path.write_text('{"meta": {}, "archive": []}', encoding="utf-8")
     run_suite(suite, make_args(out))
     assert len(load(path)["archive"]) == int(BUDGET)
+    
+# ---------------------------------------------------------------------------
+# Parallel execution
+# ---------------------------------------------------------------------------
+
+def test_parallel_matches_serial(suite: Suite, tmp_path: Path) -> None:
+    """--workers 2 writes the same files with identical archives as --workers 1.
+
+    Workers are spawned processes that build their own BenchmarkSet, so this
+    also checks that the YAHPO config written by the main process is found
+    by the workers, and that random search is seeded independently of job order.
+    """
+    serial, parallel = tmp_path / "serial", tmp_path / "parallel"
+    run_suite(suite, make_args(serial, workers=1))
+    run_suite(suite, make_args(parallel, workers=2))
+
+    files = all_results(serial)
+    assert [p.relative_to(serial) for p in files] == \
+        [p.relative_to(parallel) for p in all_results(parallel)]
+    for path in files:
+        assert load(path)["archive"] == load(parallel / path.relative_to(serial))["archive"]

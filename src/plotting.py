@@ -56,6 +56,7 @@ STYLES: dict[str, Style] = {
     "optuna-TPE": Style("TPE + pruning", "#E69F00"),   # orange
     "optuna-NSGA2": Style("NSGA-II",       "#D55E00"),   # vermillion
     "optuna-MOTPE": Style("MOTPE",         "#CC79A7"),   # reddish purple (TPE family)
+    "smac-ParEGO": Style("ParEGO",       "#000000"),   # black (SMAC family)
 }
 
 PANELS: dict[str, list[str]] = {

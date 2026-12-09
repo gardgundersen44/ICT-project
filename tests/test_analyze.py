@@ -9,8 +9,17 @@ import analyze
 from test_analysis import write_design, write_run
 
 EXPECTED = [
-    "rank.pdf", "rank.png", "regret.pdf", "regret.png",
-    "regret_per_instance.pdf", "regret_per_instance.png", "summary.csv",
+    # anytime curves
+    "rank.pdf", "rank.png", "rank_all.pdf", "rank_all.png",
+    "regret.pdf", "regret.png", "regret_per_instance.pdf", "regret_per_instance.png",
+    # tables
+    "summary.csv", "per_seed.csv", "incumbent_fidelity.csv",
+    # statistical tests (written only with more than one instance)
+    "friedman.csv", "wilcoxon_025.csv", "wilcoxon_100.csv",
+    "cd_025.pdf", "cd_025.png", "cd_100.pdf", "cd_100.png",
+    # per-instance ranks
+    "ranks_025.csv", "ranks_100.csv",
+    "heatmap_025.pdf", "heatmap_025.png", "heatmap_100.pdf", "heatmap_100.png",
 ]
 
 
@@ -24,12 +33,16 @@ def test_analyze_writes_all_outputs(tmp_path: Path) -> None:
                           instance=inst, optimizer=opt, seed=seed)
     analyze.main([str(run_dir)])
     out = run_dir / "figures"
-    assert sorted(p.name for p in out.iterdir()) == EXPECTED
+    assert sorted(p.name for p in out.iterdir()) == sorted(EXPECTED)
 
     summary = pd.read_csv(out / "summary.csv")
     assert set(summary["metric"]) == {"regret", "rank"}
     final_rank = summary[(summary["metric"] == "rank") & (summary["target"] == 1.0)]
     assert final_rank.set_index("optimizer").loc["smac-FF", "mean"] == pytest.approx(1.0)
+
+    friedman = pd.read_csv(out / "friedman.csv")
+    assert list(friedman["target"]) == [0.25, 1.0]
+    assert set(friedman[["n", "k"]].itertuples(index=False)) == {(2, 2)}
 
 
 def test_analyze_refuses_incomplete_experiment(tmp_path: Path, capsys) -> None:
