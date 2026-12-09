@@ -54,13 +54,14 @@ from src.analysis import (
     wilcoxon_holm
 )
 from src.mo_analysis import hvi_traces, load_mo_runs
-from src.plotting import STYLES, plot_curve, plot_panels, plot_per_instance, plot_cd, plot_rank_heatmap
+from src.plotting import STYLES, plot_curve, plot_panels, plot_per_instance, plot_cd, plot_rank_heatmap, plot_fronts
 
 SUMMARY_FRACS = (0.10, 0.25, 0.50, 1.00)
 PER_SEED_FRACS = (0.25, 1.00)
 RANK_START = 0.10   # mirroring YAHPO Fig. 3a: early ranks are dominated by random init
 CD_TARGETS: tuple[float, ...] = (0.25, 1.0)
-
+FRONT_INSTANCE = "126029"   # median difficulty (Random's final HVI ≈ median); SO pilot instance
+FRONT_SEED = 0
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="strata-analyze", description=__doc__.splitlines()[0])
@@ -259,6 +260,9 @@ def analyze_mo(run_dir: Path) -> Path:
     save(plot_curve(ranks, "Mean rank (lower is better)", start=RANK_START, ylim=(1, n_opt)),
          out / "rank")
     save(plot_per_instance(hvi_seed, "Normalized HVI", yscale="log"), out / "hvi_per_instance")
+    if FRONT_INSTANCE in set(df["instance"]):
+        save(plot_fronts(df, names, FRONT_INSTANCE, FRONT_SEED),
+            out / f"fronts_{FRONT_INSTANCE}_seed{FRONT_SEED}")
 
     summarize(hvi, ranks, value="hvi").to_csv(out / "summary.csv", index=False, float_format="%.4g")
     per_seed(grid, cols=("hv", "hvi")).to_csv(out / "per_seed.csv", index=False, float_format="%.4g")

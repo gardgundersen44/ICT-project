@@ -83,8 +83,10 @@ def _write_mo_run(run_dir: Path, instance: str, optimizer: str, seed: int,
 
 def test_analyze_mo_writes_all_outputs(tmp_path: Path) -> None:
     run_dir = tmp_path / "exp_mo"
-    good = [(80, 0.6), (85, 0.5), (90, 0.4), (92, 0.3)]
-    bad = [(70, 0.7), (75, 0.65), (78, 0.6), (79, 0.55)]
+    good = [(70, 0.70), (75, 0.65), (78, 0.60), (82, 0.55), (85, 0.50),
+            (87, 0.45), (89, 0.40), (90, 0.35), (91, 0.32), (92, 0.30)]
+    bad = [(60, 0.80), (64, 0.78), (66, 0.75), (68, 0.72), (70, 0.70),
+           (71, 0.69), (72, 0.68), (73, 0.67), (74, 0.66), (75, 0.65)]
     for inst in ("3945", "126029"):
         for seed in (0, 1):
             _write_mo_run(run_dir, inst, "smac-ParEGO", seed,

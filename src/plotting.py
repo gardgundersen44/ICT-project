@@ -29,6 +29,7 @@ from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 
 from src.analysis import cd_groups
@@ -65,6 +66,10 @@ PANELS: dict[str, list[str]] = {
 }
 
 _FALLBACK = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]
+METRIC_LABELS = {
+    "val_accuracy": "Validation accuracy (%)",
+    "val_cross_entropy": "Validation cross-entropy",
+}
 
 INK = "#3d3d3a"      # axis labels, tick labels, direct labels
 GRID = "#e6e5e0"     # recessive grid
@@ -95,15 +100,43 @@ def _setup_axes(ax: plt.Axes) -> None:
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(INK)
-    ax.tick_params(colors=INK, labelsize=8)
+    ax.tick_params(which="both", colors=INK, labelsize=8)
     ax.xaxis.label.set_color(INK)
     ax.yaxis.label.set_color(INK)
 
 
+def _plain_log_formatter(ax: plt.Axes) -> FuncFormatter:
+    """Tick labels as plain numbers (0.2, not 2x10^-1), thinned by the axis range.
+
+    The axis range is read at draw time: more than 2.5 decades shows only
+    powers of ten, 0.7-2.5 decades shows 1, 2 and 5 times powers of ten,
+    less shows every tick.
+    """
+    def fmt(y: float, _pos: int) -> str:
+        if y <= 0:
+            return ""
+        lo, hi = ax.get_ylim()
+        decades = math.log10(hi / lo) if lo > 0 else math.inf
+        mantissa = round(y / 10 ** math.floor(math.log10(y) + 1e-9), 6)
+        if decades > 2.5 and mantissa != 1:
+            return ""
+        if decades > 1.3 and mantissa not in (1, 2, 5):
+            return ""
+        if decades > 0.7 and mantissa not in (1, 2, 3, 5):
+            return ""
+        return f"{y:g}"
+    return FuncFormatter(fmt)
+
+
 def _set_yscale(ax: plt.Axes, yscale: str) -> None:
+    """Set the y scale; log axes get plain, range-dependent tick labels."""
     if yscale not in ("linear", "log"):
         raise ValueError(f"yscale must be 'linear' or 'log', got {yscale!r}.")
     ax.set_yscale(yscale)
+    if yscale == "log":
+        formatter = _plain_log_formatter(ax)
+        ax.yaxis.set_major_formatter(formatter)
+        ax.yaxis.set_minor_formatter(formatter)
 
 
 def _set_ylim(ax: plt.Axes, ylim: tuple[float, float] | None) -> None:
@@ -494,4 +527,126 @@ def plot_rank_heatmap(
     cbar.ax.tick_params(labelsize=7)
     cbar.ax.invert_yaxis()                                  # rank 1 at the top
     fig.tight_layout()
+    return fig
+
+
+def plot_fronts(
+    df: pd.DataFrame,
+    names: list[str],
+    instance: str,
+    seed: int = 0,
+    crop: float = 0.20,
+    ncols: int = 3,
+    panel_size: tuple[float, float] = (2.4, 2.4),
+) -> Figure:
+    """Small multiples: each optimizer's evaluations and final front on one instance and seed.
+
+    Every panel shows one optimizer's run (seed ``seed``): its evaluations as
+    dots and its final non-dominated front as a staircase (the boundary of
+    the region the front dominates). Axes are shared and cropped to the best
+    ``1 - crop`` share of the shown evaluations on each objective, so a few
+    very poor configurations do not squeeze the fronts into a corner.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Output of ``load_mo_runs`` (``f1``, ``f2`` minimization-oriented,
+        ``minimize`` as joined flags).
+    names : list of str
+        Metric names (order of ``f1``, ``f2``); mapped through ``METRIC_LABELS``.
+    instance : str
+        Instance to show.
+    seed : int, default 0
+        Seed to show.
+    crop : float, default 0.20
+        Share of the worst evaluations (per objective) left outside the axes.
+    ncols : int, default 3
+        Panels per row; one extra panel holds the legend.
+    panel_size : tuple of float, default (2.4, 2.4)
+        Size of one panel in inches.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+
+    Raises
+    ------
+    ValueError
+        If there are no runs for ``instance`` and ``seed``.
+    """
+    from src.mo_analysis import nondominated
+
+    runs = df[(df["instance"] == instance) & (df["seed"] == seed)]
+    if runs.empty:
+        raise ValueError(f"No runs for instance {instance!r}, seed {seed}.")
+    minimize = [flag == "True" for flag in runs["minimize"].iloc[0].split(",")]
+    signs = np.array([1.0 if m else -1.0 for m in minimize])     # back to raw units
+    optimizers = _ordered(runs["optimizer"])
+
+    # Shared, cropped limits from the shown evaluations: worst `crop` share left out.
+    cloud = runs[["f1", "f2"]].to_numpy() * signs
+    lims = []
+    for i, is_min in enumerate(minimize):
+        worst = np.quantile(cloud[:, i], 1 - crop if is_min else crop)
+        best = cloud[:, i].min() if is_min else cloud[:, i].max()
+        lo, hi = sorted((worst, best))
+        pad = 0.05 * (hi - lo)
+        lims.append((lo - pad, hi + pad))
+
+    n = len(optimizers) + 1                                    # + legend panel
+    nrows = math.ceil(n / ncols)
+    fig, axes = plt.subplots(nrows, ncols, sharex=True, sharey=True, squeeze=False,
+                             figsize=(panel_size[0] * ncols, panel_size[1] * nrows),
+                             layout="constrained")
+    for ax, opt in zip(axes.flat, optimizers):
+        st = style_for(opt, optimizers)
+        _setup_axes(ax)
+        ax.tick_params(which="both", labelsize=7)
+        mine = runs.loc[runs["optimizer"] == opt, ["f1", "f2"]].to_numpy()
+        pts = mine * signs
+        front = nondominated(mine) * signs
+        front = front[np.argsort(front[:, 0])]
+        ax.scatter(pts[:, 0], pts[:, 1], s=5, color=st.color, alpha=0.18,
+                   linewidths=0, zorder=1)
+
+        # Dominated region: left of and above the front, out to the worst corner of the axes.
+        (x_lo, _), (_, y_hi) = lims
+        stair_x = [x_lo]
+        stair_y = [front[0, 1]]
+        for (x, y), (_, y_next) in zip(front, np.vstack([front[1:], [[np.nan, y_hi]]])):
+            stair_x += [x, x]
+            stair_y += [y, y_next]
+        region = np.column_stack([stair_x + [x_lo], stair_y + [y_hi]])
+        ax.fill(region[:, 0], region[:, 1], color=st.color, alpha=0.14, linewidth=0, zorder=2)
+        ax.plot(stair_x, stair_y, color=st.color, linestyle=st.linestyle, linewidth=1.4, zorder=3)
+        ax.plot(front[:, 0], front[:, 1], "o", color=st.color, markersize=6,
+                markeredgecolor="white", markeredgewidth=0.8, zorder=4)
+        
+        ax.set_title(f"{st.label}  ({len(pts)} evaluations)", fontsize=8.5, color=INK)
+        ax.set_xlim(*lims[0])
+        ax.set_ylim(*lims[1])
+
+    for ax in list(axes.flat)[len(optimizers):]:
+        ax.axis("off")
+    axes.flat[len(optimizers)].legend(
+        handles=[
+            Line2D([], [], color=INK, linewidth=0, marker="o", markersize=4, alpha=0.4,
+                   label="evaluations of this run"),
+            Patch(facecolor=INK, alpha=0.14, edgecolor=INK, linewidth=1.0,
+                  label="final front and the region it dominates"),
+        ],
+        loc="center", frameon=False, fontsize=8, labelcolor=INK,
+    )
+
+    def axis_label(name: str, is_min: bool) -> str:
+        return f"{METRIC_LABELS.get(name, name)}\n({'lower' if is_min else 'higher'} is better)"
+
+    for col in range(ncols):
+        bottom = next((axes[r, col] for r in range(nrows - 1, -1, -1) if axes[r, col].axison),
+                      None)
+        if bottom is not None:
+            bottom.set_xlabel(axis_label(names[0], minimize[0]), fontsize=8)
+            bottom.tick_params(labelbottom=True)
+    for row in axes:
+        row[0].set_ylabel(axis_label(names[1], minimize[1]), fontsize=8)
     return fig
