@@ -1,4 +1,10 @@
-"""Quiet construction of YAHPO benchmarks."""
+"""Quiet construction of YAHPO benchmarks.
+
+Kept in its own module because both ``suite`` and ``parallel`` need it, and
+``parallel`` imports from ``suite``. Defining it in either would create an
+import cycle.
+"""
+
 import contextlib
 import io
 from typing import Any

@@ -28,15 +28,17 @@ NUMERICAL = ["momentum", "lr", "layers", "units"]
 def lcbench_like() -> ConfigurationSpace:
     """Flat space with every supported type, incl. a log-int far from 1."""
     cs = ConfigurationSpace()
-    cs.add_hyperparameters([
-        Constant("task_id", "126029"),
-        CategoricalHyperparameter("kind", ["a", "b", "c"]),
-        CategoricalHyperparameter("single", ["only"]),
-        UniformFloatHyperparameter("momentum", 0.1, 0.99),
-        UniformFloatHyperparameter("lr", 1e-4, 1e-1, log=True),
-        UniformIntegerHyperparameter("layers", 1, 5),
-        UniformIntegerHyperparameter("units", 64, 1024, log=True),
-    ])
+    cs.add_hyperparameters(
+        [
+            Constant("task_id", "126029"),
+            CategoricalHyperparameter("kind", ["a", "b", "c"]),
+            CategoricalHyperparameter("single", ["only"]),
+            UniformFloatHyperparameter("momentum", 0.1, 0.99),
+            UniformFloatHyperparameter("lr", 1e-4, 1e-1, log=True),
+            UniformIntegerHyperparameter("layers", 1, 5),
+            UniformIntegerHyperparameter("units", 64, 1024, log=True),
+        ]
+    )
     return cs
 
 
@@ -53,6 +55,7 @@ def is_int(x: object) -> bool:
 # to_synetune
 # --------------------------------------------------------------------------
 
+
 def test_numerical_become_unit_interval() -> None:
     """Every numerical HP, log or not, int or float, is uniform(0, 1)."""
     out = to_synetune(lcbench_like())
@@ -64,7 +67,7 @@ def test_numerical_become_unit_interval() -> None:
 def test_constants_and_categoricals() -> None:
     out = to_synetune(lcbench_like())
     assert out["task_id"] == "126029"
-    assert out["single"] == "only"                     # single choice → constant
+    assert out["single"] == "only"  # single choice → constant
     assert isinstance(out["kind"], st.Categorical)
     assert out["kind"].categories == ["a", "b", "c"]
 
@@ -89,6 +92,7 @@ def test_unsupported_type_rejected() -> None:
 # --------------------------------------------------------------------------
 # from_synetune
 # --------------------------------------------------------------------------
+
 
 def test_decoded_values_in_bounds_and_typed() -> None:
     """Any unit-cube point decodes to a legal config with the right types."""
@@ -119,16 +123,18 @@ def test_endpoints_map_to_bounds() -> None:
 def test_regression_low_unit_value_stays_in_range() -> None:
     """The Syne Tune bug: small encoded values decoded below the lower bound."""
     cs = lcbench_like()
-    config = from_synetune(cs, unit_config(cs, {"momentum": 0.5, "lr": 0.5,
-                                                "layers": 0.5, "units": 0.01}))
+    config = from_synetune(
+        cs, unit_config(cs, {"momentum": 0.5, "lr": 0.5, "layers": 0.5, "units": 0.01})
+    )
     assert config["units"] >= 64
 
 
 def test_log_scale_respected() -> None:
     """u = 0.5 on a log-float is the geometric mean, not the arithmetic one."""
     cs = lcbench_like()
-    config = from_synetune(cs, unit_config(cs, {"momentum": 0.5, "lr": 0.5,
-                                                "layers": 0.5, "units": 0.5}))
+    config = from_synetune(
+        cs, unit_config(cs, {"momentum": 0.5, "lr": 0.5, "layers": 0.5, "units": 0.5})
+    )
     assert config["lr"] == pytest.approx(np.sqrt(1e-4 * 1e-1), rel=1e-6)
     assert config["momentum"] == pytest.approx((0.1 + 0.99) / 2)
 
@@ -158,4 +164,5 @@ def test_round_trip_from_configspace_sample() -> None:
 
 def config_from_dict(cs: ConfigurationSpace, values: dict):
     from ConfigSpace import Configuration
+
     return Configuration(cs, values=values)

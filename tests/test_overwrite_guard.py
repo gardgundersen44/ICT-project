@@ -17,9 +17,12 @@ from src.setup_cli import PROJECT_ROOT, RESULTS_DIR, parse_args
 def base_args(tmp_path: Path) -> list[str]:
     """Return the arguments every test needs (same as in test_cli.py)."""
     return [
-        "--objectives", "accuracy",
-        "--out-path", str(tmp_path / "out"),
-        "--data-path", str(tmp_path),
+        "--objectives",
+        "accuracy",
+        "--out-path",
+        str(tmp_path / "out"),
+        "--data-path",
+        str(tmp_path),
     ]
 
 
@@ -28,15 +31,12 @@ def base_args(tmp_path: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-
 @pytest.mark.parametrize(
     "out_path",
     [PROJECT_ROOT, PROJECT_ROOT.parent, PROJECT_ROOT / ".." / PROJECT_ROOT.name],
     ids=["project-root", "parent-of-project", "project-root-via-dotdot"],
 )
-def test_overwrite_rejects_project_and_parents(
-    out_path: Path, tmp_path: Path
-) -> None:
+def test_overwrite_rejects_project_and_parents(out_path: Path, tmp_path: Path) -> None:
     """--overwrite on the project folder or above it is an error."""
     with pytest.raises(SystemExit):
         parse_args(
@@ -45,9 +45,7 @@ def test_overwrite_rejects_project_and_parents(
         )
 
 
-@pytest.mark.parametrize(
-    "relative", [".", "..", "src/.."], ids=["dot", "dotdot", "src-dotdot"]
-)
+@pytest.mark.parametrize("relative", [".", "..", "src/.."], ids=["dot", "dotdot", "src-dotdot"])
 def test_overwrite_rejects_relative_project_paths(
     relative: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -59,8 +57,7 @@ def test_overwrite_rejects_relative_project_paths(
     monkeypatch.chdir(PROJECT_ROOT)
     with pytest.raises(SystemExit):
         parse_args(
-            base_args(tmp_path)
-            + ["--scenario", "lcbench", "--overwrite", "--out-path", relative]
+            base_args(tmp_path) + ["--scenario", "lcbench", "--overwrite", "--out-path", relative]
         )
 
 

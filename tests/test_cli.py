@@ -33,9 +33,12 @@ def base_args(tmp_path: Path) -> list[str]:
         Base command-line arguments.
     """
     return [
-        "--objectives", "accuracy",
-        "--out-path", str(tmp_path / "out"),
-        "--data-path", str(tmp_path),
+        "--objectives",
+        "accuracy",
+        "--out-path",
+        str(tmp_path / "out"),
+        "--data-path",
+        str(tmp_path),
     ]
 
 
@@ -49,6 +52,7 @@ class SingleObjectiveOnly:
 # ---------------------------------------------------------------------------
 # Level 1: type functions
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "extra",
@@ -80,8 +84,7 @@ def test_level1_rejects(extra: list[str], tmp_path: Path) -> None:
 def test_level1_types(tmp_path: Path) -> None:
     """Valid values are converted to the expected types."""
     args = parse_args(
-        base_args(tmp_path)
-        + ["--scenario", "lcbench", "--seeds", "0", "1", "--budget-size", "100"]
+        base_args(tmp_path) + ["--scenario", "lcbench", "--seeds", "0", "1", "--budget-size", "100"]
     )
     assert args.seeds == [0, 1]
     assert args.budget_size == 100.0
@@ -92,6 +95,7 @@ def test_level1_types(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Mutually exclusive groups
 # ---------------------------------------------------------------------------
+
 
 def test_requires_scenario_or_suite(tmp_path: Path) -> None:
     """Neither --scenario nor --suite-file is an error."""
@@ -104,24 +108,19 @@ def test_rejects_scenario_and_suite(tmp_path: Path) -> None:
     suite = tmp_path / "suite.toml"
     suite.touch()
     with pytest.raises(SystemExit):
-        parse_args(
-            base_args(tmp_path)
-            + ["--scenario", "lcbench", "--suite-file", str(suite)]
-        )
+        parse_args(base_args(tmp_path) + ["--scenario", "lcbench", "--suite-file", str(suite)])
 
 
 def test_rejects_overwrite_and_resume(tmp_path: Path) -> None:
     """Both --overwrite and --resume is an error."""
     with pytest.raises(SystemExit):
-        parse_args(
-            base_args(tmp_path)
-            + ["--scenario", "lcbench", "--overwrite", "--resume"]
-        )
+        parse_args(base_args(tmp_path) + ["--scenario", "lcbench", "--overwrite", "--resume"])
 
 
 # ---------------------------------------------------------------------------
 # Level 2: checks that need no files
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "extra",
@@ -181,15 +180,13 @@ def test_level2_accepts(extra: list[str], tmp_path: Path) -> None:
 # Level 2: checks that need files
 # ---------------------------------------------------------------------------
 
+
 def test_rejects_instances_with_suite_file(tmp_path: Path) -> None:
     """--instances with --suite-file is an error, not a crash."""
     suite = tmp_path / "suite.toml"
     suite.touch()
     with pytest.raises(SystemExit):
-        parse_args(
-            base_args(tmp_path)
-            + ["--suite-file", str(suite), "--instances", "3945"]
-        )
+        parse_args(base_args(tmp_path) + ["--suite-file", str(suite), "--instances", "3945"])
 
 
 def test_accepts_existing_suite_file(tmp_path: Path) -> None:
@@ -204,10 +201,7 @@ def test_accepts_existing_suite_file(tmp_path: Path) -> None:
 def test_rejects_missing_suite_file(tmp_path: Path) -> None:
     """A suite file that does not exist is an error."""
     with pytest.raises(SystemExit):
-        parse_args(
-            base_args(tmp_path)
-            + ["--suite-file", str(tmp_path / "missing.toml")]
-        )
+        parse_args(base_args(tmp_path) + ["--suite-file", str(tmp_path / "missing.toml")])
 
 
 def test_rejects_out_path_is_file(tmp_path: Path) -> None:
@@ -215,10 +209,7 @@ def test_rejects_out_path_is_file(tmp_path: Path) -> None:
     out_file = tmp_path / "out.txt"
     out_file.touch()
     with pytest.raises(SystemExit):
-        parse_args(
-            base_args(tmp_path)
-            + ["--scenario", "lcbench", "--out-path", str(out_file)]
-        )
+        parse_args(base_args(tmp_path) + ["--scenario", "lcbench", "--out-path", str(out_file)])
 
 
 @pytest.fixture
@@ -230,18 +221,14 @@ def non_empty_out(tmp_path: Path) -> Path:
     return out
 
 
-def test_rejects_existing_results_without_flag(
-    tmp_path: Path, non_empty_out: Path
-) -> None:
+def test_rejects_existing_results_without_flag(tmp_path: Path, non_empty_out: Path) -> None:
     """Existing results without --overwrite or --resume is an error."""
     with pytest.raises(SystemExit):
         parse_args(base_args(tmp_path) + ["--scenario", "lcbench"])
 
 
 @pytest.mark.parametrize("flag", ["--overwrite", "--resume"])
-def test_accepts_existing_results_with_flag(
-    flag: str, tmp_path: Path, non_empty_out: Path
-) -> None:
+def test_accepts_existing_results_with_flag(flag: str, tmp_path: Path, non_empty_out: Path) -> None:
     """Existing results with --overwrite or --resume passes."""
     parse_args(base_args(tmp_path) + ["--scenario", "lcbench", flag])
 
@@ -256,6 +243,7 @@ def test_accepts_empty_existing_out_path(tmp_path: Path) -> None:
 # Level 2: optimizers vs. number of objectives
 # ---------------------------------------------------------------------------
 
+
 def test_default_optimizers_single_objective(tmp_path: Path) -> None:
     """Without --optimizers, one objective selects all SO-capable methods."""
     args = parse_args(base_args(tmp_path) + ["--scenario", "lcbench"])
@@ -269,8 +257,7 @@ def test_default_optimizers_multi_objective(
     """Without --optimizers, two objectives skip SO-only methods."""
     monkeypatch.setitem(OPTIMIZERS, "so_only", SingleObjectiveOnly)
     args = parse_args(
-        base_args(tmp_path)
-        + ["--scenario", "lcbench", "--objectives", "accuracy", "runtime"]
+        base_args(tmp_path) + ["--scenario", "lcbench", "--objectives", "accuracy", "runtime"]
     )
     assert "so_only" not in args.optimizers
     assert "rnd" in args.optimizers
@@ -285,9 +272,13 @@ def test_rejects_so_only_optimizer_with_two_objectives(
         parse_args(
             base_args(tmp_path)
             + [
-                "--scenario", "lcbench",
-                "--objectives", "accuracy", "runtime",
-                "--optimizers", "so_only",
+                "--scenario",
+                "lcbench",
+                "--objectives",
+                "accuracy",
+                "runtime",
+                "--optimizers",
+                "so_only",
             ]
         )
 
@@ -297,8 +288,5 @@ def test_accepts_so_only_optimizer_with_one_objective(
 ) -> None:
     """An SO-only method is fine for one objective."""
     monkeypatch.setitem(OPTIMIZERS, "so_only", SingleObjectiveOnly)
-    args = parse_args(
-        base_args(tmp_path)
-        + ["--scenario", "lcbench", "--optimizers", "so_only"]
-    )
+    args = parse_args(base_args(tmp_path) + ["--scenario", "lcbench", "--optimizers", "so_only"])
     assert args.optimizers == ["so_only"]

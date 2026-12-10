@@ -21,7 +21,11 @@ dependencies = [
 dev = [
     "ipykernel>=7.4.0",
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 100
 
 [tool.pytest.ini_options]
 markers = ["slow: long-running tests"]

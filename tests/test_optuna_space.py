@@ -32,11 +32,10 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 # Helpers and fixtures
 # --------------------------------------------------------------------------
 
+
 def make_study(seed: int = 0) -> optuna.Study:
     """Create a seeded single-objective TPE study."""
-    return optuna.create_study(
-        direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed)
-    )
+    return optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
 
 
 def draw(space: ConfigurationSpace, n: int = N_ASKS, seed: int = 0) -> list[dict[str, Any]]:
@@ -49,14 +48,16 @@ def draw(space: ConfigurationSpace, n: int = N_ASKS, seed: int = 0) -> list[dict
 def flat_space() -> ConfigurationSpace:
     """Unconditional space with every supported type (lcbench-like)."""
     cs = ConfigurationSpace()
-    cs.add_hyperparameters([
-        UniformFloatHyperparameter("lr", 1e-4, 1e-1, log=True),
-        UniformFloatHyperparameter("dropout", 0.0, 1.0),
-        UniformIntegerHyperparameter("batch_size", 16, 512, log=True),
-        UniformIntegerHyperparameter("num_layers", 1, 5),
-        CategoricalHyperparameter("act", ["relu", "tanh"]),
-        Constant("task_id", "3945"),
-    ])
+    cs.add_hyperparameters(
+        [
+            UniformFloatHyperparameter("lr", 1e-4, 1e-1, log=True),
+            UniformFloatHyperparameter("dropout", 0.0, 1.0),
+            UniformIntegerHyperparameter("batch_size", 16, 512, log=True),
+            UniformIntegerHyperparameter("num_layers", 1, 5),
+            CategoricalHyperparameter("act", ["relu", "tanh"]),
+            Constant("task_id", "3945"),
+        ]
+    )
     return cs
 
 
@@ -68,10 +69,12 @@ def svm_space() -> ConfigurationSpace:
     degree = UniformIntegerHyperparameter("degree", 2, 5)
     gamma = UniformFloatHyperparameter("gamma", 1e-4, 1e3, log=True)
     cs.add_hyperparameters([kernel, degree, gamma])
-    cs.add_conditions([
-        EqualsCondition(degree, kernel, "polynomial"),
-        EqualsCondition(gamma, kernel, "radial"),
-    ])
+    cs.add_conditions(
+        [
+            EqualsCondition(degree, kernel, "polynomial"),
+            EqualsCondition(gamma, kernel, "radial"),
+        ]
+    )
     return cs
 
 
@@ -86,21 +89,24 @@ def super_space() -> ConfigurationSpace:
     degree = UniformIntegerHyperparameter("svm.degree", 2, 5)
     trees = UniformIntegerHyperparameter("ranger.num.trees", 1, 2000)
     cs.add_hyperparameters([learner, task, kernel, cost, degree, trees])
-    cs.add_conditions([
-        EqualsCondition(kernel, learner, "svm"),
-        EqualsCondition(cost, learner, "svm"),
-        EqualsCondition(trees, learner, "ranger"),
-        AndConjunction(
-            EqualsCondition(degree, kernel, "polynomial"),
-            EqualsCondition(degree, learner, "svm"),
-        ),
-    ])
+    cs.add_conditions(
+        [
+            EqualsCondition(kernel, learner, "svm"),
+            EqualsCondition(cost, learner, "svm"),
+            EqualsCondition(trees, learner, "ranger"),
+            AndConjunction(
+                EqualsCondition(degree, kernel, "polynomial"),
+                EqualsCondition(degree, learner, "svm"),
+            ),
+        ]
+    )
     return cs
 
 
 # --------------------------------------------------------------------------
 # suggest_value
 # --------------------------------------------------------------------------
+
 
 def test_types_and_bounds(flat_space: ConfigurationSpace) -> None:
     """Every value has the right Python type and lies in its domain."""
@@ -144,6 +150,7 @@ def test_unsupported_type_raises() -> None:
 # --------------------------------------------------------------------------
 # sample_config: conditional structure
 # --------------------------------------------------------------------------
+
 
 def test_flat_space_samples_everything(flat_space: ConfigurationSpace) -> None:
     """In an unconditional space every hyperparameter is always present."""
@@ -206,6 +213,7 @@ def test_same_seed_same_configs(super_space: ConfigurationSpace) -> None:
 # sample_config: rejected structures
 # --------------------------------------------------------------------------
 
+
 def test_forbidden_clauses_raise(svm_space: ConfigurationSpace) -> None:
     """Spaces with forbidden clauses are rejected."""
     # Must not forbid the default value ("linear"), or ConfigSpace refuses
@@ -223,9 +231,7 @@ def test_or_conjunction_raises() -> None:
     a = CategoricalHyperparameter("a", ["x", "y", "z"])
     b = UniformFloatHyperparameter("b", 0.0, 1.0)
     cs.add_hyperparameters([a, b])
-    cs.add_condition(
-        OrConjunction(EqualsCondition(b, a, "x"), EqualsCondition(b, a, "y"))
-    )
+    cs.add_condition(OrConjunction(EqualsCondition(b, a, "x"), EqualsCondition(b, a, "y")))
     # `a` is always sampled, so `b`'s conditions are inspected on every trial.
     with pytest.raises(ValueError):
         sample_config(make_study().ask(), cs)

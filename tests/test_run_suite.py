@@ -44,14 +44,16 @@ def configure_yahpo() -> None:
 @pytest.fixture(scope="module")
 def suite() -> Suite:
     """A small suite: two lcbench instances with budget 5."""
-    return resolve_suite(Namespace(
-        suite_file=None,
-        scenario=["lcbench"],
-        instances=INSTANCES,
-        data_path=DATA_PATH,
-        budget_size=BUDGET,
-        objectives=["accuracy", "runtime"],
-    ))
+    return resolve_suite(
+        Namespace(
+            suite_file=None,
+            scenario=["lcbench"],
+            instances=INSTANCES,
+            data_path=DATA_PATH,
+            budget_size=BUDGET,
+            objectives=["accuracy", "runtime"],
+        )
+    )
 
 
 def make_args(out_path: Path, **overrides) -> Namespace:
@@ -93,16 +95,13 @@ def all_results(out: Path) -> list[Path]:
 
 def expected_paths(suite: Suite, out: Path) -> list[Path]:
     """Return the result paths run_suite should create, sorted."""
-    return sorted(
-        result_path(out, task, "rnd", seed)
-        for task in suite.tasks
-        for seed in SEEDS
-    )
+    return sorted(result_path(out, task, "rnd", seed) for task in suite.tasks for seed in SEEDS)
 
 
 # ---------------------------------------------------------------------------
 # Files and their contents
 # ---------------------------------------------------------------------------
+
 
 def test_creates_one_file_per_cell(suite: Suite, tmp_path: Path) -> None:
     """Exactly one result file per (task, optimizer, seed), no leftovers."""
@@ -126,14 +125,12 @@ def test_file_contents(suite: Suite, tmp_path: Path) -> None:
             assert meta["optimizer"] == "rnd"
             assert meta["seed"] == seed
             assert meta["budget"] == BUDGET
-            assert [m["name"] for m in meta["metrics"]] == [
-                "val_accuracy", "time"]
+            assert [m["name"] for m in meta["metrics"]] == ["val_accuracy", "time"]
 
             assert len(archive) == int(BUDGET)
             assert [e["index"] for e in archive] == list(range(int(BUDGET)))
             assert archive[-1]["spent"] == BUDGET
-            assert {e["config"]["OpenML_task_id"] for e in archive} == {
-                task.instance}
+            assert {e["config"]["OpenML_task_id"] for e in archive} == {task.instance}
             assert all(e["config"]["epoch"] == 52 for e in archive)
             assert all(len(e["values"]) == 2 for e in archive)
 
@@ -149,9 +146,7 @@ def test_archive_values_are_raw(suite: Suite, tmp_path: Path) -> None:
             assert runtime > 0
 
 
-def test_progress_output(
-    suite: Suite, tmp_path: Path, capsys: pytest.CaptureFixture
-) -> None:
+def test_progress_output(suite: Suite, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     """The run starts with one summary line: all cells to run, none skipped."""
     run_suite(suite, make_args(tmp_path / "results"))
     total = len(INSTANCES) * len(SEEDS)
@@ -161,6 +156,7 @@ def test_progress_output(
 # ---------------------------------------------------------------------------
 # Reproducibility
 # ---------------------------------------------------------------------------
+
 
 def test_same_seed_same_archive(suite: Suite, tmp_path: Path) -> None:
     """Two runs with the same seeds give identical archives."""
@@ -185,6 +181,7 @@ def test_different_seeds_differ(suite: Suite, tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # --resume and --overwrite
 # ---------------------------------------------------------------------------
+
 
 def test_resume_reruns_only_missing(
     suite: Suite, tmp_path: Path, capsys: pytest.CaptureFixture
@@ -246,9 +243,7 @@ def test_overwrite_on_missing_folder(suite: Suite, tmp_path: Path) -> None:
     assert all_results(out) == expected_paths(suite, out)
 
 
-def test_without_flags_existing_files_are_rewritten(
-    suite: Suite, tmp_path: Path
-) -> None:
+def test_without_flags_existing_files_are_rewritten(suite: Suite, tmp_path: Path) -> None:
     """Without --resume, run_suite rewrites cells that already exist.
 
     In real use this cannot happen on a non-empty folder, because the
@@ -261,10 +256,12 @@ def test_without_flags_existing_files_are_rewritten(
     path.write_text('{"meta": {}, "archive": []}', encoding="utf-8")
     run_suite(suite, make_args(out))
     assert len(load(path)["archive"]) == int(BUDGET)
-    
+
+
 # ---------------------------------------------------------------------------
 # Parallel execution
 # ---------------------------------------------------------------------------
+
 
 def test_parallel_matches_serial(suite: Suite, tmp_path: Path) -> None:
     """--workers 2 writes the same files with identical archives as --workers 1.
@@ -278,7 +275,8 @@ def test_parallel_matches_serial(suite: Suite, tmp_path: Path) -> None:
     run_suite(suite, make_args(parallel, workers=2))
 
     files = all_results(serial)
-    assert [p.relative_to(serial) for p in files] == \
-        [p.relative_to(parallel) for p in all_results(parallel)]
+    assert [p.relative_to(serial) for p in files] == [
+        p.relative_to(parallel) for p in all_results(parallel)
+    ]
     for path in files:
         assert load(path)["archive"] == load(parallel / path.relative_to(serial))["archive"]

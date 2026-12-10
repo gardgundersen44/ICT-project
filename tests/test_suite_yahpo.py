@@ -44,8 +44,7 @@ def configure_yahpo() -> None:
 @pytest.fixture(scope="module")
 def y_names() -> dict[str, list[str]]:
     """Map every YAHPO scenario to the result columns it offers."""
-    return {name: list(BenchmarkSet(name).config.y_names)
-            for name in list_scenarios()}
+    return {name: list(BenchmarkSet(name).config.y_names) for name in list_scenarios()}
 
 
 def make_args(**overrides) -> Namespace:
@@ -128,8 +127,9 @@ def test_dim_matches_yahpo_config(scenario: str) -> None:
     """
     config = BenchmarkSet(scenario).config
     n_instance = 1 if config.instance_names else 0
-    expected = (len(config.cat_names) + len(config.cont_names)
-                - len(config.fidelity_params) - n_instance)
+    expected = (
+        len(config.cat_names) + len(config.cont_names) - len(config.fidelity_params) - n_instance
+    )
     spec = resolve_suite(make_args(scenario=[scenario])).scenarios[scenario]
     assert spec.dim == expected
 
@@ -138,16 +138,14 @@ def test_dim_excludes_instance_parameter() -> None:
     """Without set_instance the instance parameter would be counted."""
     bench = BenchmarkSet("lcbench")
     cs = bench.get_opt_space(drop_fidelity_params=True)
-    unset = sum(1 for hp in cs.get_hyperparameters()
-                if not isinstance(hp, Constant))
+    unset = sum(1 for hp in cs.get_hyperparameters() if not isinstance(hp, Constant))
     assert unset == 8
     assert resolve_suite(make_args()).scenarios["lcbench"].dim == 7
 
 
 def test_budget_override() -> None:
     """--budget-size replaces the formula for every scenario."""
-    suite = resolve_suite(make_args(
-        scenario=["lcbench", "iaml_glmnet"], budget_size=50.0))
+    suite = resolve_suite(make_args(scenario=["lcbench", "iaml_glmnet"], budget_size=50.0))
     assert suite.scenarios["lcbench"].budget == 50.0
     assert suite.scenarios["iaml_glmnet"].budget == 50.0
     assert suite.scenarios["lcbench"].dim == 7
@@ -172,6 +170,7 @@ def test_fidelity_params(scenario: str, expected: tuple[str, ...]) -> None:
 # The OBJECTIVES table against YAHPO
 # ---------------------------------------------------------------------------
 
+
 def test_every_table_family_exists() -> None:
     """Every family in OBJECTIVES is the family of a real scenario.
 
@@ -190,9 +189,7 @@ def test_table_columns_exist(obj: str, y_names: dict[str, list[str]]) -> None:
     for scenario, columns in y_names.items():
         entry = OBJECTIVES[obj].get(family(scenario))
         if entry is not None:
-            assert entry.name in columns, (
-                f"{obj!r} maps to {entry.name!r}, missing in {scenario!r}"
-            )
+            assert entry.name in columns, f"{obj!r} maps to {entry.name!r}, missing in {scenario!r}"
 
 
 @pytest.mark.parametrize("scenario", list_scenarios())
@@ -200,8 +197,7 @@ def test_accuracy_and_runtime_cover_all_scenarios(
     scenario: str, y_names: dict[str, list[str]]
 ) -> None:
     """accuracy and runtime resolve for every scenario."""
-    columns = resolve_objectives(scenario, ["accuracy", "runtime"],
-                                 y_names[scenario])
+    columns = resolve_objectives(scenario, ["accuracy", "runtime"], y_names[scenario])
     assert len(columns) == 2
 
 
@@ -209,9 +205,8 @@ def test_accuracy_and_runtime_cover_all_scenarios(
 # resolve_objectives
 # ---------------------------------------------------------------------------
 
-def test_resolve_objectives_per_family(
-    y_names: dict[str, list[str]]
-) -> None:
+
+def test_resolve_objectives_per_family(y_names: dict[str, list[str]]) -> None:
     """The same canonical name resolves to each family's own column."""
     expected = {
         "lcbench": Column("val_accuracy", minimize=False),
@@ -219,22 +214,16 @@ def test_resolve_objectives_per_family(
         "iaml_xgboost": Column("mmce", minimize=True),
     }
     for scenario, column in expected.items():
-        assert resolve_objectives(
-            scenario, ["accuracy"], y_names[scenario]) == (column,)
+        assert resolve_objectives(scenario, ["accuracy"], y_names[scenario]) == (column,)
 
 
-def test_resolve_objectives_keeps_order(
-    y_names: dict[str, list[str]]
-) -> None:
+def test_resolve_objectives_keeps_order(y_names: dict[str, list[str]]) -> None:
     """Columns come back in the order the objectives were given."""
-    columns = resolve_objectives(
-        "rbv2_ranger", ["runtime", "accuracy"], y_names["rbv2_ranger"])
+    columns = resolve_objectives("rbv2_ranger", ["runtime", "accuracy"], y_names["rbv2_ranger"])
     assert [c.name for c in columns] == ["timetrain", "acc"]
 
 
-def test_resolve_objectives_undefined_for_family(
-    y_names: dict[str, list[str]]
-) -> None:
+def test_resolve_objectives_undefined_for_family(y_names: dict[str, list[str]]) -> None:
     """An objective without an entry for the family is an error."""
     with pytest.raises(SuiteError, match="auc"):
         resolve_objectives("lcbench", ["auc"], y_names["lcbench"])
@@ -249,6 +238,7 @@ def test_resolve_objectives_column_missing() -> None:
 # ---------------------------------------------------------------------------
 # resolve_suite
 # ---------------------------------------------------------------------------
+
 
 def test_all_instances_expand_in_yahpo_order() -> None:
     """A scenario without --instances expands to all its instances."""
@@ -288,14 +278,14 @@ def test_suite_file_mixing_families(tmp_path: Path) -> None:
 
 def test_metrics_resolved_per_scenario() -> None:
     """Each ScenarioSpec holds its own resolved objective columns."""
-    suite = resolve_suite(make_args(
-        scenario=["lcbench", "iaml_glmnet"],
-        objectives=["accuracy", "runtime"],
-    ))
-    assert [c.name for c in suite.scenarios["lcbench"].metrics] == [
-        "val_accuracy", "time"]
-    assert [c.name for c in suite.scenarios["iaml_glmnet"].metrics] == [
-        "mmce", "timetrain"]
+    suite = resolve_suite(
+        make_args(
+            scenario=["lcbench", "iaml_glmnet"],
+            objectives=["accuracy", "runtime"],
+        )
+    )
+    assert [c.name for c in suite.scenarios["lcbench"].metrics] == ["val_accuracy", "time"]
+    assert [c.name for c in suite.scenarios["iaml_glmnet"].metrics] == ["mmce", "timetrain"]
 
 
 def test_rejects_unknown_scenario() -> None:
@@ -319,8 +309,7 @@ def test_rejects_unknown_instance() -> None:
 def test_rejects_unknown_instance_in_suite_file(tmp_path: Path) -> None:
     """Unknown instances in a suite file are an error too."""
     suite_file = tmp_path / "suite.toml"
-    suite_file.write_text('[scenarios]\nlcbench = ["99999"]\n',
-                          encoding="utf-8")
+    suite_file.write_text('[scenarios]\nlcbench = ["99999"]\n', encoding="utf-8")
     with pytest.raises(SuiteError, match="99999"):
         resolve_suite(make_args(scenario=None, suite_file=suite_file))
 
@@ -328,8 +317,7 @@ def test_rejects_unknown_instance_in_suite_file(tmp_path: Path) -> None:
 def test_rejects_objective_undefined_for_scenario() -> None:
     """An objective missing in one scenario of the suite is an error."""
     with pytest.raises(SuiteError, match="auc"):
-        resolve_suite(make_args(
-            scenario=["iaml_glmnet", "lcbench"], objectives=["auc"]))
+        resolve_suite(make_args(scenario=["iaml_glmnet", "lcbench"], objectives=["auc"]))
 
 
 def test_unknown_scenario_fails_before_loading() -> None:

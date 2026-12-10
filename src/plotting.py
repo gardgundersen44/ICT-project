@@ -1,81 +1,108 @@
 """Figures for STRATA results, drawn from the tables in ``src.analysis``.
 
-Functions take aggregated DataFrames and return matplotlib figures; they do
+Functions take aggregated DataFrames and return matplotlib figures. They do
 no file I/O, so they work the same from ``analyze.py`` and from a notebook.
+
+Figures
+-------
+- Anytime curves: ``plot_curve`` (one panel), ``plot_panels`` (full- and
+  multi-fidelity panels) and ``plot_per_instance`` (one panel per instance).
+- Statistical tests: ``plot_cd`` (critical difference diagram, as scmamp).
+- Per-instance ranks: ``plot_rank_heatmap``.
+- Multi-objective fronts: ``plot_fronts``.
 
 Colour and layout
 -----------------
-Every optimizer has one fixed hue (``STYLES``), never assigned by position,
-so it keeps its colour in every figure. Hues are the Okabe–Ito palette
-(designed for colour-vision deficiency) plus black; random search is the
-grey dotted baseline. No eight hues are pairwise distinguishable when curves
-cross, so the main anytime figure is split into panels (``PANELS``):
-full-fidelity and multi-fidelity methods, with random search in both. The
-five multi-fidelity hues pass an all-pairs check without secondary encoding
-(worst CVD ΔE 11.0, normal-vision ΔE 15.6); in the full-fidelity panel,
-grey dotted / black / reddish purple are trivially distinct. Ranks must be
-computed over all methods together; panels only choose which lines are
-drawn.
+Every optimizer has one fixed hue in ``STYLES``. Hues are never assigned by
+position, so a method keeps its colour in every figure. The hues come from
+the Okabe-Ito palette (designed for colour-vision deficiency) plus black.
+Random search is grey and dotted. Random x4 is grey and dashed.
+
+No eight hues are pairwise distinguishable when curves cross. The main
+single-objective figure is therefore split into panels (``PANELS``) with
+random search in both. The five multi-fidelity hues pass an all-pairs check
+without secondary encoding (worst CVD ΔE 11.0, normal-vision ΔE 15.6). Ranks
+must be computed over all methods together. Panels only choose which lines
+are drawn.
+
+The multi-objective methods reuse the colour of their single-objective
+relative: ParEGO is black like SMAC and MOTPE is purple like TPE. NSGA-II
+takes vermillion. The two studies never share a figure, so no colour appears
+twice in one plot.
 """
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 import matplotlib
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
+from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.ticker import FuncFormatter
-import numpy as np
 
 from src.analysis import cd_groups
 
 
 @dataclass(frozen=True)
 class Style:
-    """How one optimizer is drawn."""
+    """How one optimizer is drawn.
+
+    Attributes
+    ----------
+    label : str
+        Name shown in legends and diagrams.
+    color : str
+        Hex colour.
+    linestyle : str, default "-"
+        Matplotlib line style (dotted and dashed are used for the random baselines).
+    """
 
     label: str
     color: str
     linestyle: str = "-"
 
 
-# Order = legend order. Okabe–Ito hues; random search is grey dotted.
 STYLES: dict[str, Style] = {
-    "rnd":        Style("Random",        "#6f6e69", ":"),
-    "rnd-x4":     Style("Random ×4",     "#6f6e69", "--"),
-    "optuna-FF":  Style("TPE",           "#CC79A7"),   # reddish purple
-    "smac-FF":    Style("SMAC",          "#000000"),   # black
-    "hyperband":  Style("Hyperband",     "#56B4E9"),   # sky blue
-    "smac-HB":    Style("SMAC-HB",       "#D55E00"),   # vermillion
-    "bohb":       Style("BOHB",          "#009E73"),   # bluish green
-    "dehb":       Style("DEHB",          "#0072B2"),   # blue
-    "optuna-TPE": Style("TPE + pruning", "#E69F00"),   # orange
-    "optuna-NSGA2": Style("NSGA-II",       "#D55E00"),   # vermillion
-    "optuna-MOTPE": Style("MOTPE",         "#CC79A7"),   # reddish purple (TPE family)
-    "smac-ParEGO": Style("ParEGO",       "#000000"),   # black (SMAC family)
+    "rnd": Style("Random", "#6f6e69", ":"),
+    "rnd-x4": Style("Random ×4", "#6f6e69", "--"),
+    "optuna-FF": Style("TPE", "#CC79A7"),  # Reddish purple.
+    "smac-FF": Style("SMAC", "#000000"),  # Black.
+    "hyperband": Style("Hyperband", "#56B4E9"),  # Sky blue.
+    "smac-HB": Style("SMAC-HB", "#D55E00"),  # Vermillion.
+    "bohb": Style("BOHB", "#009E73"),  # Bluish green.
+    "dehb": Style("DEHB", "#0072B2"),  # Blue.
+    "optuna-TPE": Style("TPE + pruning", "#E69F00"),  # Orange.
+    "optuna-NSGA2": Style("NSGA-II", "#D55E00"),  # Vermillion.
+    "optuna-MOTPE": Style("MOTPE", "#CC79A7"),  # Reddish purple (TPE family).
+    "smac-ParEGO": Style("ParEGO", "#000000"),  # Black (SMAC family).
 }
+"""Optimizer key -> style. The order is the legend order."""
 
 PANELS: dict[str, list[str]] = {
     "Full fidelity": ["rnd", "optuna-FF", "smac-FF"],
     "Multi-fidelity": ["rnd", "hyperband", "smac-HB", "bohb", "dehb", "optuna-TPE"],
 }
+"""Panel title -> optimizers drawn in it (single-objective anytime figure)."""
 
 _FALLBACK = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]
+"""Colours for optimizers without a fixed style, assigned in sorted key order."""
+
 METRIC_LABELS = {
     "val_accuracy": "Validation accuracy (%)",
     "val_cross_entropy": "Validation cross-entropy",
 }
+"""Axis labels for raw metric names in ``plot_fronts``."""
 
-INK = "#3d3d3a"      # axis labels, tick labels, direct labels
-GRID = "#e6e5e0"     # recessive grid
-BAND_ALPHA = 0.15    # ±1 SE band
+INK = "#3d3d3a"  # Axis labels, tick labels, direct labels.
+GRID = "#e6e5e0"  # Recessive grid.
+BAND_ALPHA = 0.15  # ±1 SE band.
 LINE_WIDTH = 1.6
-LOG_FLOOR = 1e-4     # lower clip for bands on a log axis (regret can reach 0)
+LOG_FLOOR = 1e-4  # Lower clip for bands on a log axis (regret can reach 0).
 
 
 def style_for(optimizer: str, known: list[str]) -> Style:
@@ -94,6 +121,7 @@ def _ordered(optimizers) -> list[str]:
 
 
 def _setup_axes(ax: plt.Axes) -> None:
+    """Common axis style: recessive grid, no top or right spine, ink-coloured ticks and labels."""
     ax.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
@@ -108,10 +136,12 @@ def _setup_axes(ax: plt.Axes) -> None:
 def _plain_log_formatter(ax: plt.Axes) -> FuncFormatter:
     """Tick labels as plain numbers (0.2, not 2x10^-1), thinned by the axis range.
 
-    The axis range is read at draw time: more than 2.5 decades shows only
-    powers of ten, 0.7-2.5 decades shows 1, 2 and 5 times powers of ten,
-    less shows every tick.
+    The axis range is read at draw time. More than 2.5 decades shows only
+    powers of ten. From 1.3 to 2.5 decades it shows 1, 2 and 5 times powers
+    of ten. From 0.7 to 1.3 decades it also shows 3. Below that every tick
+    is labelled.
     """
+
     def fmt(y: float, _pos: int) -> str:
         if y <= 0:
             return ""
@@ -125,6 +155,7 @@ def _plain_log_formatter(ax: plt.Axes) -> FuncFormatter:
         if decades > 0.7 and mantissa not in (1, 2, 3, 5):
             return ""
         return f"{y:g}"
+
     return FuncFormatter(fmt)
 
 
@@ -167,10 +198,18 @@ def _draw_curves(
             lower = lower.clip(lower=LOG_FLOOR)
         # Step plot: the incumbent only changes when an evaluation finishes.
         if bands:
-            ax.fill_between(x, lower, m + se, step="post", color=st.color,
-                            alpha=BAND_ALPHA, linewidth=0)
-        ax.step(x, m, where="post", color=st.color, linestyle=st.linestyle,
-                linewidth=LINE_WIDTH, label=st.label)
+            ax.fill_between(
+                x, lower, m + se, step="post", color=st.color, alpha=BAND_ALPHA, linewidth=0
+            )
+        ax.step(
+            x,
+            m,
+            where="post",
+            color=st.color,
+            linestyle=st.linestyle,
+            linewidth=LINE_WIDTH,
+            label=st.label,
+        )
         ends.append((float(m.iloc[-1]), st))
 
     if direct_labels and ends:
@@ -184,9 +223,17 @@ def _draw_curves(
         for y, st in ends:
             y_lab = max([y] + [p + gap for p in placed])
             placed.append(y_lab)
-            ax.annotate(st.label, xy=(1.0, y), xytext=(1.02, y_lab),
-                        textcoords=("axes fraction", "data"), xycoords="data",
-                        va="center", fontsize=8, color=INK, annotation_clip=False)
+            ax.annotate(
+                st.label,
+                xy=(1.0, y),
+                xytext=(1.02, y_lab),
+                textcoords=("axes fraction", "data"),
+                xycoords="data",
+                va="center",
+                fontsize=8,
+                color=INK,
+                annotation_clip=False,
+            )
 
 
 def _add_legend(fig: Figure, optimizers: list[str], bands: bool = True) -> None:
@@ -201,9 +248,18 @@ def _add_legend(fig: Figure, optimizers: list[str], bands: bool = True) -> None:
         else:
             handles.append(line)
         labels.append(st.label)
-    fig.legend(handles, labels, handler_map={tuple: HandlerTuple(ndivide=None)},
-               loc="outside lower center", ncols=min(len(labels), 4), frameon=False,
-               fontsize=8, labelcolor=INK, title="Optimizer", title_fontsize=8)
+    fig.legend(
+        handles,
+        labels,
+        handler_map={tuple: HandlerTuple(ndivide=None)},
+        loc="outside lower center",
+        ncols=min(len(labels), 4),
+        frameon=False,
+        fontsize=8,
+        labelcolor=INK,
+        title="Optimizer",
+        title_fontsize=8,
+    )
 
 
 def plot_curve(
@@ -295,8 +351,14 @@ def plot_panels(
     -------
     matplotlib.figure.Figure
     """
-    fig, axes = plt.subplots(1, len(panels), sharey=True, squeeze=False, layout="constrained",
-                             figsize=(panel_size[0] * len(panels), panel_size[1]))
+    fig, axes = plt.subplots(
+        1,
+        len(panels),
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+        figsize=(panel_size[0] * len(panels), panel_size[1]),
+    )
     for ax, (title, opts) in zip(axes[0], panels.items()):
         _setup_axes(ax)
         _set_yscale(ax, yscale)
@@ -374,17 +436,18 @@ def plot_per_instance(
             ax.set_xlabel("Fraction of budget used", fontsize=9)
         if i % ncols == 0:
             ax.set_ylabel(ylabel, fontsize=9)
-    for ax in axes[len(panels):]:
+    for ax in axes[len(panels) :]:
         ax.set_visible(False)
     _add_legend(fig, _ordered(agg_seed["optimizer"]))
     return fig
+
 
 def plot_cd(
     mean_ranks: pd.Series,
     cd: float,
     title: str | None = None,
     width: float = 6.0,
-) -> plt.Figure:
+) -> Figure:
     """Critical difference diagram in the layout of scmamp's ``plotCD``.
 
     Rank axis on top with the CD bar above it; the better half of the
@@ -450,14 +513,19 @@ def plot_cd(
         y = -sp * ((i + 1 if left else k - i) + 2)
         ax.plot([r[i], r[i]], [0, y], **line)
         ax.plot([r[i], lo - 0.1875 if left else hi + 0.1875], [y, y], **line)
-        ax.text(lo - 0.25 if left else hi + 0.25, y, f"{names[i]} ({r[i]:.2f})",
-                ha="right" if left else "left", va="center", fontsize=9)
+        ax.text(
+            lo - 0.25 if left else hi + 0.25,
+            y,
+            f"{names[i]} ({r[i]:.2f})",
+            ha="right" if left else "left",
+            va="center",
+            fontsize=9,
+        )
 
     # Groups whose mean ranks are not significantly different.
     for (i, j), level in zip(spans, levels):
         y = -sp * (0.5 + level / step)
-        ax.plot([r[i] - 0.025, r[j] + 0.025], [y, y], color="black", lw=3,
-                solid_capstyle="butt")
+        ax.plot([r[i] - 0.025, r[j] + 0.025], [y, y], color="black", lw=3, solid_capstyle="butt")
 
     if title:
         ax.set_title(title, fontsize=10)
@@ -471,7 +539,7 @@ def plot_rank_heatmap(
     columns: list[str] | None = None,
     difficulty_label: str = "Random's final regret",
     cell: tuple[float, float] = (0.62, 0.24),
-) -> plt.Figure:
+) -> Figure:
     """Per-instance ranks as a heatmap (rows = instances, columns = optimizers).
 
     Parameters
@@ -484,6 +552,8 @@ def plot_rank_heatmap(
         shown next to each instance ID, e.g. Random's final regret.
     columns : list of str, optional
         Column order; default sorts by this table's mean rank (best left).
+    difficulty_label : str, default "Random's final regret"
+        What ``difficulty`` measures, shown in the y-axis label.
     cell : tuple of float, default (0.62, 0.24)
         Cell width and height in inches.
 
@@ -499,15 +569,22 @@ def plot_rank_heatmap(
     n, k = ranks.shape
     values = ranks.to_numpy()
 
-    blues = matplotlib.colormaps["Blues"](np.linspace(0.12, 0.95, k))[::-1]   # rank 1 darkest
+    blues = matplotlib.colormaps["Blues"](np.linspace(0.12, 0.95, k))[::-1]  # rank 1 darkest
     cmap = ListedColormap(blues)
     norm = BoundaryNorm(np.arange(0.5, k + 1.5), cmap.N)
 
     fig, ax = plt.subplots(figsize=(1.9 + cell[0] * k, 1.4 + cell[1] * n))
     im = ax.imshow(values, cmap=cmap, norm=norm, aspect="auto")
     for (i, j), v in np.ndenumerate(values):
-        ax.text(j, i, f"{v:g}" if v == int(v) else f"{v:.1f}", ha="center", va="center",
-                fontsize=7, color="white" if v <= k / 2 else "black")
+        ax.text(
+            j,
+            i,
+            f"{v:g}" if v == int(v) else f"{v:.1f}",
+            ha="center",
+            va="center",
+            fontsize=7,
+            color="white" if v <= k / 2 else "black",
+        )
 
     names = [STYLES[c].label if c in STYLES else c for c in cols]
     ax.set_xticks(range(k), names, rotation=45, ha="right", fontsize=8)
@@ -516,8 +593,9 @@ def plot_rank_heatmap(
         inst = idx[-1] if isinstance(idx, tuple) else idx
         rows.append(f"{inst} ({difficulty.loc[idx]:.2f})" if difficulty is not None else str(inst))
     ax.set_yticks(range(n), rows, fontsize=7)
-    ax.set_ylabel(f"Instance ({difficulty_label})" if difficulty is not None else "Instance",
-                  fontsize=8)
+    ax.set_ylabel(
+        f"Instance ({difficulty_label})" if difficulty is not None else "Instance", fontsize=8
+    )
     ax.tick_params(length=0)
     for spine in ax.spines.values():
         spine.set_visible(False)
@@ -525,7 +603,7 @@ def plot_rank_heatmap(
     cbar = fig.colorbar(im, ax=ax, ticks=range(1, k + 1), fraction=0.04, pad=0.02)
     cbar.set_label("Rank (1 = best)", fontsize=8)
     cbar.ax.tick_params(labelsize=7)
-    cbar.ax.invert_yaxis()                                  # rank 1 at the top
+    cbar.ax.invert_yaxis()  # rank 1 at the top
     fig.tight_layout()
     return fig
 
@@ -542,10 +620,13 @@ def plot_fronts(
     """Small multiples: each optimizer's evaluations and final front on one instance and seed.
 
     Every panel shows one optimizer's run (seed ``seed``): its evaluations as
-    dots and its final non-dominated front as a staircase (the boundary of
-    the region the front dominates). Axes are shared and cropped to the best
-    ``1 - crop`` share of the shown evaluations on each objective, so a few
+    dots and its final non-dominated front as a staircase with the region it dominates shaded.
+    Axes are shared and cropped to the best ``1 - crop`` share of the shown evaluations on each objective, so a few
     very poor configurations do not squeeze the fronts into a corner.
+
+    The dominated region is drawn towards the top-left corner. This assumes
+    the first objective is maximized and the second minimized (accuracy
+    and cross-entropy).
 
     Parameters
     ----------
@@ -580,7 +661,7 @@ def plot_fronts(
     if runs.empty:
         raise ValueError(f"No runs for instance {instance!r}, seed {seed}.")
     minimize = [flag == "True" for flag in runs["minimize"].iloc[0].split(",")]
-    signs = np.array([1.0 if m else -1.0 for m in minimize])     # back to raw units
+    signs = np.array([1.0 if m else -1.0 for m in minimize])  # back to raw units
     optimizers = _ordered(runs["optimizer"])
 
     # Shared, cropped limits from the shown evaluations: worst `crop` share left out.
@@ -593,11 +674,17 @@ def plot_fronts(
         pad = 0.05 * (hi - lo)
         lims.append((lo - pad, hi + pad))
 
-    n = len(optimizers) + 1                                    # + legend panel
+    n = len(optimizers) + 1  # + legend panel
     nrows = math.ceil(n / ncols)
-    fig, axes = plt.subplots(nrows, ncols, sharex=True, sharey=True, squeeze=False,
-                             figsize=(panel_size[0] * ncols, panel_size[1] * nrows),
-                             layout="constrained")
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+        figsize=(panel_size[0] * ncols, panel_size[1] * nrows),
+        layout="constrained",
+    )
     for ax, opt in zip(axes.flat, optimizers):
         st = style_for(opt, optimizers)
         _setup_axes(ax)
@@ -606,8 +693,7 @@ def plot_fronts(
         pts = mine * signs
         front = nondominated(mine) * signs
         front = front[np.argsort(front[:, 0])]
-        ax.scatter(pts[:, 0], pts[:, 1], s=5, color=st.color, alpha=0.18,
-                   linewidths=0, zorder=1)
+        ax.scatter(pts[:, 0], pts[:, 1], s=5, color=st.color, alpha=0.18, linewidths=0, zorder=1)
 
         # Dominated region: left of and above the front, out to the worst corner of the axes.
         (x_lo, _), (_, y_hi) = lims
@@ -619,31 +705,54 @@ def plot_fronts(
         region = np.column_stack([stair_x + [x_lo], stair_y + [y_hi]])
         ax.fill(region[:, 0], region[:, 1], color=st.color, alpha=0.14, linewidth=0, zorder=2)
         ax.plot(stair_x, stair_y, color=st.color, linestyle=st.linestyle, linewidth=1.4, zorder=3)
-        ax.plot(front[:, 0], front[:, 1], "o", color=st.color, markersize=6,
-                markeredgecolor="white", markeredgewidth=0.8, zorder=4)
-        
+        ax.plot(
+            front[:, 0],
+            front[:, 1],
+            "o",
+            color=st.color,
+            markersize=6,
+            markeredgecolor="white",
+            markeredgewidth=0.8,
+            zorder=4,
+        )
+
         ax.set_title(f"{st.label}  ({len(pts)} evaluations)", fontsize=8.5, color=INK)
         ax.set_xlim(*lims[0])
         ax.set_ylim(*lims[1])
 
-    for ax in list(axes.flat)[len(optimizers):]:
+    for ax in list(axes.flat)[len(optimizers) :]:
         ax.axis("off")
     axes.flat[len(optimizers)].legend(
         handles=[
-            Line2D([], [], color=INK, linewidth=0, marker="o", markersize=4, alpha=0.4,
-                   label="evaluations of this run"),
-            Patch(facecolor=INK, alpha=0.14, edgecolor=INK, linewidth=1.0,
-                  label="final front and the region it dominates"),
+            Line2D(
+                [],
+                [],
+                color=INK,
+                linewidth=0,
+                marker="o",
+                markersize=4,
+                alpha=0.4,
+                label="evaluations of this run",
+            ),
+            Patch(
+                facecolor=INK,
+                alpha=0.14,
+                edgecolor=INK,
+                linewidth=1.0,
+                label="final front and the region it dominates",
+            ),
         ],
-        loc="center", frameon=False, fontsize=8, labelcolor=INK,
+        loc="center",
+        frameon=False,
+        fontsize=8,
+        labelcolor=INK,
     )
 
     def axis_label(name: str, is_min: bool) -> str:
         return f"{METRIC_LABELS.get(name, name)}\n({'lower' if is_min else 'higher'} is better)"
 
     for col in range(ncols):
-        bottom = next((axes[r, col] for r in range(nrows - 1, -1, -1) if axes[r, col].axison),
-                      None)
+        bottom = next((axes[r, col] for r in range(nrows - 1, -1, -1) if axes[r, col].axison), None)
         if bottom is not None:
             bottom.set_xlabel(axis_label(names[0], minimize[0]), fontsize=8)
             bottom.tick_params(labelbottom=True)

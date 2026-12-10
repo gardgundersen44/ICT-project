@@ -1,33 +1,53 @@
-"""Single-job execution for serial and process-parallel suite runs."""
+"""Plan and execute the runs of a suite, serially or in parallel.
+
+Every run is one job: a (task, optimizer, seed) triple with the path of its
+result file. ``plan_jobs`` lists the jobs before anything runs and skips
+finished ones with ``--resume``. ``run_serial`` executes them in this
+process. ``run_parallel`` executes them in a pool of spawned worker processes.
+
+Design choices for parallel runs:
+
+- Workers are started with ``spawn``, not ``fork``. Forking after numpy or
+  onnxruntime have started their thread pools can deadlock.
+- Each worker uses one thread per numerical library (``THREAD_VARS`` and
+  YAHPO's ``multithread=False``), so N workers use about N cores.
+- Each worker loads every scenario's ``BenchmarkSet`` once and reuses it.
+- Result files are written atomically by the workers. A killed run leaves no
+  half-written file, so ``--resume`` repeats exactly the unfinished jobs.
+
+Serial and parallel runs give identical archives (tested), since every
+optimizer is seeded independently of the job order.
+"""
+
 from __future__ import annotations
 
-import time
-import traceback
-from dataclasses import dataclass
-from pathlib import Path
-from collections.abc import Sequence
 import multiprocessing as mp
 import os
+import time
+import traceback
+from collections.abc import Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
 
-from yahpo_gym import BenchmarkSet
 from tqdm import tqdm
+from yahpo_gym import BenchmarkSet
 
-from src.evaluator import Evaluator
-from src.results import build_meta, write_result, result_path
-from src.setup_cli import OPTIMIZERS
-from src.suite import ScenarioSpec, Task, Suite
 from src.bench import make_bench
+from src.evaluator import Evaluator
+from src.results import build_meta, result_path, write_result
+from src.setup_cli import OPTIMIZERS
+from src.suite import ScenarioSpec, Suite, Task
 
-# Per-process cache: in a spawned worker this dict belongs to that worker only.
 _BENCHES: dict[str, BenchmarkSet] = {}
+"""Per-process benchmark cache. In a spawned worker it belongs to that worker only."""
 
-# Thread-pool variables read by numpy/BLAS/onnxruntime at import time.
 THREAD_VARS: tuple[str, ...] = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
 )
+"""Thread-pool variables read by numpy, BLAS and onnxruntime at import time."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +96,10 @@ def get_bench(scenario: str) -> BenchmarkSet:
 def run_job(job: Job) -> Path:
     """Run one optimizer on one task with one seed and write the result.
 
+    The optimizer is created first, because it declares the evaluator's
+    ``cost_scale`` (1 except for Random x4). ``wall_time_s`` in the meta
+    covers ``optimize`` only. Benchmark loading and writing are excluded.
+
     Parameters
     ----------
     job : Job
@@ -87,19 +111,33 @@ def run_job(job: Job) -> Path:
         Path of the written result file.
     """
     optimizer = OPTIMIZERS[job.optimizer]()
-    evaluator = Evaluator(get_bench(job.task.scenario), job.task, job.spec,
-                          cost_scale=getattr(optimizer, "cost_scale", 1.0))
+    evaluator = Evaluator(
+        get_bench(job.task.scenario),
+        job.task,
+        job.spec,
+        cost_scale=getattr(optimizer, "cost_scale", 1.0),
+    )
     start = time.perf_counter()
     optimizer.optimize(evaluator, job.seed)
     wall_time = time.perf_counter() - start
-    meta = build_meta(job.task, job.spec, job.optimizer, job.seed, evaluator,
-                      wall_time_s=wall_time, optimizer_settings=optimizer.settings)
+    meta = build_meta(
+        job.task,
+        job.spec,
+        job.optimizer,
+        job.seed,
+        evaluator,
+        wall_time_s=wall_time,
+        optimizer_settings=optimizer.settings,
+    )
     write_result(job.path, meta, evaluator.archive)
     return job.path
 
 
 def run_serial(jobs: list[Job]) -> list[tuple[Job, BaseException]]:
     """Run jobs one after another in this process.
+
+    Used for ``--workers 1``. A failing job is reported with its full
+    traceback and the run continues with the next job.
 
     Parameters
     ----------
@@ -172,12 +210,15 @@ def plan_jobs(
                     jobs.append(Job(task, spec, opt, seed, path))
     return jobs, skipped
 
+
 def run_parallel(jobs: list[Job], workers: int) -> list[tuple[Job, BaseException]]:
     """Run jobs in a pool of spawned worker processes.
 
-    Each worker is limited to one thread per numerical library, so ``workers``
-    processes use about ``workers`` cores. Results are written by the workers
-    themselves; jobs complete in arbitrary order.
+    Each worker is limited to one thread per numerical library, so
+    ``workers`` processes use about ``workers`` cores. Results are written by
+    the workers themselves, and jobs complete in arbitrary order. A failing
+    job is reported with the worker's traceback and the others continue.
+    Ctrl+C cancels all queued jobs.
 
     Parameters
     ----------

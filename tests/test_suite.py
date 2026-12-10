@@ -39,6 +39,7 @@ def write_suite(tmp_path: Path, text: str) -> Path:
 # Valid files: check the returned dict, not only that nothing is raised
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -59,8 +60,7 @@ def write_suite(tmp_path: Path, text: str) -> Path:
             {"lcbench": ("3945", "7593")},
         ),
         (
-            '[scenarios]\nlcbench = ["3945"]\nrbv2_super = "all"\n'
-            'rbv2_ranger = ["6", "375"]\n',
+            '[scenarios]\nlcbench = ["3945"]\nrbv2_super = "all"\nrbv2_ranger = ["6", "375"]\n',
             {
                 "lcbench": ("3945",),
                 "rbv2_super": None,
@@ -105,6 +105,7 @@ def test_load_ignores_other_tables(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Invalid files
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "text",
@@ -157,6 +158,7 @@ def test_load_rejects(tmp_path: Path, text: str) -> None:
 # Error messages point the user to the problem
 # ---------------------------------------------------------------------------
 
+
 def test_invalid_toml_keeps_original_error(tmp_path: Path) -> None:
     """A TOML syntax error is chained, so its line/column is kept."""
     path = write_suite(tmp_path, "[scenarios\n")
@@ -175,9 +177,7 @@ def test_invalid_toml_keeps_original_error(tmp_path: Path) -> None:
     ],
     ids=["empty-list", "wrong-type", "bad-instance", "duplicate"],
 )
-def test_error_message_names_problem(
-    tmp_path: Path, text: str, fragment: str
-) -> None:
+def test_error_message_names_problem(tmp_path: Path, text: str, fragment: str) -> None:
     """Error messages name the offending scenario or instance."""
     with pytest.raises(SuiteError, match=fragment):
         load_suite_file(write_suite(tmp_path, text))
@@ -208,28 +208,24 @@ def suite_args(**overrides) -> Namespace:
 
 def test_requested_single_scenario_all() -> None:
     """One scenario without --instances means all its instances."""
-    assert requested_instances(suite_args(scenario=["lcbench"])) == {
-        "lcbench": None}
+    assert requested_instances(suite_args(scenario=["lcbench"])) == {"lcbench": None}
 
 
 def test_requested_several_scenarios_all() -> None:
     """Several scenarios each mean all their instances, in order."""
-    result = requested_instances(
-        suite_args(scenario=["lcbench", "rbv2_super"]))
+    result = requested_instances(suite_args(scenario=["lcbench", "rbv2_super"]))
     assert result == {"lcbench": None, "rbv2_super": None}
     assert list(result) == ["lcbench", "rbv2_super"]
 
 
 def test_requested_with_instances() -> None:
     """--instances become a tuple for the single scenario."""
-    result = requested_instances(
-        suite_args(scenario=["lcbench"], instances=["3945", "7593"]))
+    result = requested_instances(suite_args(scenario=["lcbench"], instances=["3945", "7593"]))
     assert result == {"lcbench": ("3945", "7593")}
     assert isinstance(result["lcbench"], tuple)
 
 
 def test_requested_from_suite_file(tmp_path: Path) -> None:
     """A suite file is read with load_suite_file."""
-    path = write_suite(tmp_path, '[scenarios]\nlcbench = [3945]\n')
-    assert requested_instances(suite_args(suite_file=path)) == {
-        "lcbench": ("3945",)}
+    path = write_suite(tmp_path, "[scenarios]\nlcbench = [3945]\n")
+    assert requested_instances(suite_args(suite_file=path)) == {"lcbench": ("3945",)}

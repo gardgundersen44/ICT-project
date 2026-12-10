@@ -9,32 +9,42 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
-
-import numpy as np
 
 from src.analysis import (
     aggregate,
     at_budget,
+    cd_groups,
     check_complete,
     check_unique_runs,
+    friedman_test,
+    holm,
     incumbent_traces,
     instance_ranks,
     load_runs,
-    normalized_regret,
-    to_grid,
-    friedman_test,
     nemenyi_cd,
+    normalized_regret,
     rank_matrix,
-    cd_groups,
-    holm,
-    wilcoxon_holm
+    to_grid,
+    wilcoxon_holm,
 )
 
 COLUMNS = [
-    "scenario", "instance", "optimizer", "seed", "budget", "z_max", "t",
-    "fidelity", "cost", "spent", "value", "metric", "minimize",
+    "scenario",
+    "instance",
+    "optimizer",
+    "seed",
+    "budget",
+    "z_max",
+    "t",
+    "fidelity",
+    "cost",
+    "spent",
+    "value",
+    "metric",
+    "minimize",
 ]
 
 Z_MAX = 52
@@ -43,6 +53,7 @@ Z_MAX = 52
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+
 
 def write_run(
     run_dir: Path,
@@ -101,6 +112,7 @@ def write_run(
 # load_runs: happy path
 # --------------------------------------------------------------------------
 
+
 def test_one_row_per_evaluation(tmp_path: Path) -> None:
     """Rows = runs × evaluations, with exactly the expected columns."""
     for opt in ("rnd", "smac-FF"):
@@ -122,8 +134,13 @@ def test_values_are_raw_and_t_starts_at_one(tmp_path: Path) -> None:
 
 def test_metric_and_direction_from_meta(tmp_path: Path) -> None:
     """Metric name and minimize flag come from meta, per run."""
-    write_run(tmp_path, [0.2, 0.1], scenario="iaml_rpart", instance="40981",
-              metrics=[{"name": "mmce", "minimize": True}])
+    write_run(
+        tmp_path,
+        [0.2, 0.1],
+        scenario="iaml_rpart",
+        instance="40981",
+        metrics=[{"name": "mmce", "minimize": True}],
+    )
     write_run(tmp_path, [80.0, 85.0])
     df = load_runs(tmp_path)
     by_scenario = df.groupby("scenario")[["metric", "minimize"]].first()
@@ -155,7 +172,12 @@ def test_sorted(tmp_path: Path) -> None:
         write_run(tmp_path, [80.0, 85.0], seed=seed)
     df = load_runs(tmp_path)
     assert df[["seed", "t"]].values.tolist() == [
-        [0, 1], [0, 2], [1, 1], [1, 2], [2, 1], [2, 2],
+        [0, 1],
+        [0, 2],
+        [1, 1],
+        [1, 2],
+        [2, 1],
+        [2, 2],
     ]
 
 
@@ -179,6 +201,7 @@ def test_finds_nested_files(tmp_path: Path) -> None:
 # load_runs: rejected input
 # --------------------------------------------------------------------------
 
+
 def test_empty_directory_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_runs(tmp_path)
@@ -190,10 +213,14 @@ def test_missing_directory_raises(tmp_path: Path) -> None:
 
 
 def test_multi_objective_raises(tmp_path: Path) -> None:
-    write_run(tmp_path, [80.0], metrics=[
-        {"name": "val_accuracy", "minimize": False},
-        {"name": "time", "minimize": True},
-    ])
+    write_run(
+        tmp_path,
+        [80.0],
+        metrics=[
+            {"name": "val_accuracy", "minimize": False},
+            {"name": "time", "minimize": True},
+        ],
+    )
     with pytest.raises(ValueError, match="single objective"):
         load_runs(tmp_path)
 
@@ -239,12 +266,12 @@ def test_multi_fidelity_archive_loads(tmp_path: Path) -> None:
 
 def test_multi_fidelity_leftover_below_one_allowed(tmp_path: Path) -> None:
     """optuna-TPE-like leftover of 0.96 is allowed; 1.0 would not be."""
-    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=2)   # left 50/52
+    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=2)  # left 50/52
     assert len(load_runs(tmp_path)) == 2
 
 
 def test_multi_fidelity_unused_budget_raises(tmp_path: Path) -> None:
-    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=3)   # left 1 + 50/52
+    write_run(tmp_path, [80.0, 81.0], fidelities=[2, 52], budget=3)  # left 1 + 50/52
     with pytest.raises(ValueError, match="left unused"):
         load_runs(tmp_path)
 
@@ -267,6 +294,7 @@ def test_non_contiguous_indices_raise(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 # check_unique_runs
 # --------------------------------------------------------------------------
+
 
 def test_duplicate_runs_across_experiments_raise(tmp_path: Path) -> None:
     """Concatenating the same run from two experiments is caught."""
@@ -299,8 +327,10 @@ def test_distinct_runs_pass(tmp_path: Path) -> None:
 # check_complete
 # --------------------------------------------------------------------------
 
-def write_design(run_dir: Path, instances=("3945", "126029"),
-                 optimizers=("rnd", "smac-FF"), seeds=(0, 1, 2)) -> None:
+
+def write_design(
+    run_dir: Path, instances=("3945", "126029"), optimizers=("rnd", "smac-FF"), seeds=(0, 1, 2)
+) -> None:
     """Write a complete instance × optimizer × seed design."""
     for inst in instances:
         for opt in optimizers:
@@ -337,8 +367,14 @@ def test_multiple_budgets_reported(tmp_path: Path) -> None:
 
 def test_multiple_targets_reported(tmp_path: Path) -> None:
     write_design(tmp_path)
-    write_run(tmp_path, [0.2, 0.1], instance="3945", optimizer="rnd", seed=0,
-              metrics=[{"name": "time", "minimize": True}])
+    write_run(
+        tmp_path,
+        [0.2, 0.1],
+        instance="3945",
+        optimizer="rnd",
+        seed=0,
+        metrics=[{"name": "time", "minimize": True}],
+    )
     with pytest.raises(ValueError, match=r"lcbench: multiple targets"):
         check_complete(load_runs(tmp_path))
 
@@ -359,14 +395,21 @@ def test_different_budgets_across_scenarios_allowed(tmp_path: Path) -> None:
     """Budgets may differ between scenarios, only not within an instance."""
     for opt in ("rnd", "smac-FF"):
         write_run(tmp_path, [80.0, 85.0], optimizer=opt)
-        write_run(tmp_path, [0.2, 0.1, 0.05], scenario="rbv2_super", instance="1053",
-                  optimizer=opt, metrics=[{"name": "acc", "minimize": False}])
+        write_run(
+            tmp_path,
+            [0.2, 0.1, 0.05],
+            scenario="rbv2_super",
+            instance="1053",
+            optimizer=opt,
+            metrics=[{"name": "acc", "minimize": False}],
+        )
     check_complete(load_runs(tmp_path))
 
 
 # --------------------------------------------------------------------------
 # incumbent_traces
 # --------------------------------------------------------------------------
+
 
 def test_incumbent_known_values_maximize(tmp_path: Path) -> None:
     """Accuracy (maximized): loss = -value, incumbent = running best."""
@@ -379,8 +422,13 @@ def test_incumbent_known_values_maximize(tmp_path: Path) -> None:
 
 def test_incumbent_known_values_minimize(tmp_path: Path) -> None:
     """Error (minimized): loss = value, incumbent = running minimum."""
-    write_run(tmp_path, [0.3, 0.1, 0.2, 0.05], scenario="iaml_rpart", instance="40981",
-              metrics=[{"name": "mmce", "minimize": True}])
+    write_run(
+        tmp_path,
+        [0.3, 0.1, 0.2, 0.05],
+        scenario="iaml_rpart",
+        instance="40981",
+        metrics=[{"name": "mmce", "minimize": True}],
+    )
     tr = incumbent_traces(load_runs(tmp_path))
     assert tr["loss"].tolist() == [0.3, 0.1, 0.2, 0.05]
     assert tr["incumbent"].tolist() == [0.3, 0.1, 0.1, 0.05]
@@ -430,6 +478,7 @@ def test_input_not_modified(tmp_path: Path) -> None:
 # normalized_regret
 # --------------------------------------------------------------------------
 
+
 def regret_of(tmp_path: Path) -> pd.DataFrame:
     return normalized_regret(incumbent_traces(load_runs(tmp_path)))
 
@@ -440,7 +489,9 @@ def test_regret_known_values(tmp_path: Path) -> None:
     write_run(tmp_path, [75.0, 85.0, 85.0], optimizer="smac-FF")
     rg = regret_of(tmp_path)
     assert rg.loc[rg["optimizer"] == "rnd", "regret"].tolist() == pytest.approx([1.0, 0.5, 0.0])
-    assert rg.loc[rg["optimizer"] == "smac-FF", "regret"].tolist() == pytest.approx([0.75, 0.25, 0.25])
+    assert rg.loc[rg["optimizer"] == "smac-FF", "regret"].tolist() == pytest.approx(
+        [0.75, 0.25, 0.25]
+    )
 
 
 def test_regret_in_unit_interval(tmp_path: Path) -> None:
@@ -452,7 +503,7 @@ def test_regret_in_unit_interval(tmp_path: Path) -> None:
 
 def test_regret_reference_uses_all_evaluations(tmp_path: Path) -> None:
     """Worst is the worst single evaluation, not the worst incumbent."""
-    write_run(tmp_path, [90.0, 50.0, 95.0], seed=0)   # 50 is never an incumbent
+    write_run(tmp_path, [90.0, 50.0, 95.0], seed=0)  # 50 is never an incumbent
     write_run(tmp_path, [80.0, 85.0, 85.0], seed=1)
     rg = regret_of(tmp_path)
     # best 95, worst 50: seed 1 ends at (95 - 85) / 45.
@@ -470,10 +521,10 @@ def test_regret_normalized_per_instance(tmp_path: Path) -> None:
 
 def test_regret_same_for_minimize_and_maximize(tmp_path: Path) -> None:
     """acc and mmce = 1 - acc give identical regret curves."""
-    write_run(tmp_path / "acc", [0.7, 0.8, 0.75, 0.9],
-              metrics=[{"name": "acc", "minimize": False}])
-    write_run(tmp_path / "mmce", [0.3, 0.2, 0.25, 0.1],
-              metrics=[{"name": "mmce", "minimize": True}])
+    write_run(tmp_path / "acc", [0.7, 0.8, 0.75, 0.9], metrics=[{"name": "acc", "minimize": False}])
+    write_run(
+        tmp_path / "mmce", [0.3, 0.2, 0.25, 0.1], metrics=[{"name": "mmce", "minimize": True}]
+    )
     acc = regret_of(tmp_path / "acc")["regret"].tolist()
     mmce = regret_of(tmp_path / "mmce")["regret"].tolist()
     assert acc == pytest.approx(mmce)
@@ -489,13 +540,17 @@ def test_regret_flat_instance_raises(tmp_path: Path) -> None:
 # instance_ranks
 # --------------------------------------------------------------------------
 
+
 def ranks_of(tmp_path: Path) -> pd.DataFrame:
     return instance_ranks(incumbent_traces(load_runs(tmp_path)))
 
 
 def rank_at(ranks: pd.DataFrame, optimizer: str, frac: float, instance: str = "3945") -> float:
-    row = ranks[(ranks["optimizer"] == optimizer) & (ranks["instance"] == instance)
-                & (ranks["frac"] == frac)]
+    row = ranks[
+        (ranks["optimizer"] == optimizer)
+        & (ranks["instance"] == instance)
+        & (ranks["frac"] == frac)
+    ]
     assert len(row) == 1
     return float(row["rank"].iloc[0])
 
@@ -507,7 +562,7 @@ def test_ranks_columns_and_shape(tmp_path: Path) -> None:
             write_run(tmp_path, [80.0, 85.0], optimizer=opt, seed=seed)
     ranks = ranks_of(tmp_path)
     assert list(ranks.columns) == ["scenario", "instance", "optimizer", "frac", "rank"]
-    assert len(ranks) == 3 * 2   # 3 optimizers × 2 budget points
+    assert len(ranks) == 3 * 2  # 3 optimizers × 2 budget points
 
 
 def test_ranks_known_order(tmp_path: Path) -> None:
@@ -567,9 +622,11 @@ def test_ranked_within_instance(tmp_path: Path) -> None:
 
 def test_ranks_average_to_k_plus_one_over_two(tmp_path: Path) -> None:
     """With K optimizers, ranks at every (instance, frac) sum to K(K+1)/2."""
-    for opt, values in {"rnd": [80.0, 70.0, 90.0],
-                        "optuna-FF": [85.0, 85.0, 86.0],
-                        "smac-FF": [60.0, 95.0, 95.0]}.items():
+    for opt, values in {
+        "rnd": [80.0, 70.0, 90.0],
+        "optuna-FF": [85.0, 85.0, 86.0],
+        "smac-FF": [60.0, 95.0, 95.0],
+    }.items():
         for seed in (0, 1):
             write_run(tmp_path, values, optimizer=opt, seed=seed)
     ranks = ranks_of(tmp_path)
@@ -581,6 +638,7 @@ def test_ranks_average_to_k_plus_one_over_two(tmp_path: Path) -> None:
 # aggregate
 # --------------------------------------------------------------------------
 
+
 def frame(rows: list[tuple]) -> pd.DataFrame:
     """Small regret-style table: (instance, optimizer, seed, frac, regret)."""
     df = pd.DataFrame(rows, columns=["instance", "optimizer", "seed", "frac", "regret"])
@@ -590,10 +648,14 @@ def frame(rows: list[tuple]) -> pd.DataFrame:
 
 def test_aggregate_seed_mean_then_instance_mean() -> None:
     """Seeds averaged first: instance means 0.2 and 0.6 → mean 0.4, n = 2."""
-    df = frame([
-        ("a", "rnd", 0, 1.0, 0.1), ("a", "rnd", 1, 1.0, 0.3),   # instance a: 0.2
-        ("b", "rnd", 0, 1.0, 0.5), ("b", "rnd", 1, 1.0, 0.7),   # instance b: 0.6
-    ])
+    df = frame(
+        [
+            ("a", "rnd", 0, 1.0, 0.1),
+            ("a", "rnd", 1, 1.0, 0.3),  # instance a: 0.2
+            ("b", "rnd", 0, 1.0, 0.5),
+            ("b", "rnd", 1, 1.0, 0.7),  # instance b: 0.6
+        ]
+    )
     out = aggregate(df, "regret")
     row = out.iloc[0]
     assert row["mean"] == pytest.approx(0.4)
@@ -611,10 +673,13 @@ def test_aggregate_counts_instances_not_runs() -> None:
 
 def test_aggregate_unbalanced_seeds_weight_instances_equally() -> None:
     """An instance with more seeds does not get more weight."""
-    df = frame([
-        ("a", "rnd", 0, 1.0, 0.2),
-        ("b", "rnd", 0, 1.0, 0.8), ("b", "rnd", 1, 1.0, 0.8),
-    ])
+    df = frame(
+        [
+            ("a", "rnd", 0, 1.0, 0.2),
+            ("b", "rnd", 0, 1.0, 0.8),
+            ("b", "rnd", 1, 1.0, 0.8),
+        ]
+    )
     # Instance means 0.2 and 0.8 → 0.5. Pooling all rows would give 0.6.
     assert aggregate(df, "regret")["mean"].iloc[0] == pytest.approx(0.5)
 
@@ -632,22 +697,31 @@ def test_aggregate_over_seed() -> None:
 
 def test_aggregate_rank_table_has_no_seed_step() -> None:
     """Rank tables (no seed column) are averaged over instances directly."""
-    ranks = pd.DataFrame({
-        "scenario": "lcbench", "instance": ["a", "b", "a", "b"],
-        "optimizer": ["rnd", "rnd", "smac-FF", "smac-FF"],
-        "frac": 1.0, "rank": [2.0, 1.0, 1.0, 2.0],
-    })
+    ranks = pd.DataFrame(
+        {
+            "scenario": "lcbench",
+            "instance": ["a", "b", "a", "b"],
+            "optimizer": ["rnd", "rnd", "smac-FF", "smac-FF"],
+            "frac": 1.0,
+            "rank": [2.0, 1.0, 1.0, 2.0],
+        }
+    )
     out = aggregate(ranks, "rank").set_index("optimizer")
     assert out.loc["rnd", "mean"] == pytest.approx(1.5)
     assert out.loc["smac-FF", "n"] == 2
 
 
 def test_aggregate_columns_and_one_row_per_curve_point() -> None:
-    rows = [(inst, opt, s, f, 0.5) for inst in "ab" for opt in ("rnd", "smac-FF")
-            for s in range(3) for f in (0.5, 1.0)]
+    rows = [
+        (inst, opt, s, f, 0.5)
+        for inst in "ab"
+        for opt in ("rnd", "smac-FF")
+        for s in range(3)
+        for f in (0.5, 1.0)
+    ]
     out = aggregate(frame(rows), "regret")
     assert list(out.columns) == ["optimizer", "frac", "mean", "std", "n", "se"]
-    assert len(out) == 2 * 2   # optimizers × budget points
+    assert len(out) == 2 * 2  # optimizers × budget points
 
 
 def test_aggregate_single_instance_se_is_nan() -> None:
@@ -669,7 +743,9 @@ def test_aggregate_rejects_bad_input() -> None:
 
 def test_full_pipeline_end_to_end(tmp_path: Path) -> None:
     """load → incumbents → regret/ranks → aggregate, on a small complete design."""
-    write_design(tmp_path, instances=("3945", "126029"), optimizers=("rnd", "smac-FF"), seeds=(0, 1))
+    write_design(
+        tmp_path, instances=("3945", "126029"), optimizers=("rnd", "smac-FF"), seeds=(0, 1)
+    )
     df = load_runs(tmp_path)
     check_complete(df)
     traces = incumbent_traces(df)
@@ -683,6 +759,7 @@ def test_full_pipeline_end_to_end(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 # at_budget
 # --------------------------------------------------------------------------
+
 
 def budget_table(budget: int) -> pd.DataFrame:
     fracs = [k / budget for k in range(1, budget + 1)]
@@ -712,9 +789,11 @@ def test_at_budget_below_first_point_raises() -> None:
     with pytest.raises(ValueError, match="No budget point"):
         at_budget(budget_table(126), 0.005)
 
+
 # --------------------------------------------------------------------------
 # to_grid
 # --------------------------------------------------------------------------
+
 
 def grid_of(tmp_path: Path) -> pd.DataFrame:
     return to_grid(normalized_regret(incumbent_traces(load_runs(tmp_path))))
@@ -736,8 +815,17 @@ def test_grid_one_row_per_run_and_point(tmp_path: Path) -> None:
             write_run(tmp_path, [80.0, 85.0, 83.0], optimizer=opt, seed=seed)
     grid = grid_of(tmp_path)
     assert len(grid) == 2 * 2 * 3
-    assert list(grid.columns) == ["scenario", "instance", "optimizer", "seed",
-                                  "budget", "frac", "incumbent", "incumbent_raw", "regret"]
+    assert list(grid.columns) == [
+        "scenario",
+        "instance",
+        "optimizer",
+        "seed",
+        "budget",
+        "frac",
+        "incumbent",
+        "incumbent_raw",
+        "regret",
+    ]
     assert not grid.duplicated(["optimizer", "seed", "frac"]).any()
 
 
@@ -765,8 +853,13 @@ def test_grid_uses_last_evaluation_within_budget(tmp_path: Path) -> None:
 def test_grid_mixes_full_and_multi_fidelity_on_same_points(tmp_path: Path) -> None:
     """Both kinds of run land on identical frac values, so they can be ranked."""
     write_run(tmp_path, [80.0, 85.0, 83.0], optimizer="rnd")
-    write_run(tmp_path, [70.0, 75.0, 90.0, 91.0, 92.0], fidelities=[2, 6, 52, 52, 17],
-              budget=3, optimizer="hyperband")
+    write_run(
+        tmp_path,
+        [70.0, 75.0, 90.0, 91.0, 92.0],
+        fidelities=[2, 6, 52, 52, 17],
+        budget=3,
+        optimizer="hyperband",
+    )
     grid = grid_of(tmp_path)
     fracs = grid.groupby("optimizer")["frac"].apply(list)
     assert fracs["rnd"] == fracs["hyperband"] == [1 / 3, 2 / 3, 1.0]
@@ -774,21 +867,37 @@ def test_grid_mixes_full_and_multi_fidelity_on_same_points(tmp_path: Path) -> No
 
 def test_grid_nan_before_first_evaluation() -> None:
     """A run whose first evaluation costs more than 1 has no value at b = 1/B."""
-    traces = pd.DataFrame({
-        "scenario": "lcbench", "instance": "3945", "optimizer": "x", "seed": 0,
-        "budget": 3, "t": [1, 2], "spent": [1.5, 2.5],
-        "incumbent": [-80.0, -85.0], "incumbent_raw": [80.0, 85.0],
-    })
+    traces = pd.DataFrame(
+        {
+            "scenario": "lcbench",
+            "instance": "3945",
+            "optimizer": "x",
+            "seed": 0,
+            "budget": 3,
+            "t": [1, 2],
+            "spent": [1.5, 2.5],
+            "incumbent": [-80.0, -85.0],
+            "incumbent_raw": [80.0, 85.0],
+        }
+    )
     grid = to_grid(traces)
     assert np.isnan(grid["incumbent"].iloc[0])
     assert grid["incumbent_raw"].tolist()[1:] == [80.0, 85.0]
 
 
 def test_grid_rejects_non_integer_budget() -> None:
-    traces = pd.DataFrame({
-        "scenario": "lcbench", "instance": "3945", "optimizer": "x", "seed": 0,
-        "budget": 2.5, "t": [1], "spent": [1.0], "incumbent": [-80.0],
-    })
+    traces = pd.DataFrame(
+        {
+            "scenario": "lcbench",
+            "instance": "3945",
+            "optimizer": "x",
+            "seed": 0,
+            "budget": 2.5,
+            "t": [1],
+            "spent": [1.0],
+            "incumbent": [-80.0],
+        }
+    )
     with pytest.raises(ValueError, match="integer budget"):
         to_grid(traces)
 
@@ -806,8 +915,15 @@ def test_grid_pipeline_ranks_mixed_methods(tmp_path: Path) -> None:
     for seed in (0, 1):
         for inst in ("3945", "126029"):
             write_run(tmp_path, [80.0, 85.0, 86.0], optimizer="rnd", seed=seed, instance=inst)
-            write_run(tmp_path, [60.0, 70.0, 95.0, 96.0, 97.0], fidelities=[2, 6, 52, 52, 17],
-                      budget=3, optimizer="hyperband", seed=seed, instance=inst)
+            write_run(
+                tmp_path,
+                [60.0, 70.0, 95.0, 96.0, 97.0],
+                fidelities=[2, 6, 52, 52, 17],
+                budget=3,
+                optimizer="hyperband",
+                seed=seed,
+                instance=inst,
+            )
     df = load_runs(tmp_path)
     check_complete(df)
     grid = to_grid(normalized_regret(incumbent_traces(df)))
@@ -815,11 +931,13 @@ def test_grid_pipeline_ranks_mixed_methods(tmp_path: Path) -> None:
     final = at_budget(ranks, 1.0).set_index("optimizer")["mean"]
     assert final["hyperband"] == 1.0 and final["rnd"] == 2.0
     assert aggregate(grid, "regret")["n"].eq(2).all()
-    
+
+
 # --------------------------------------------------------------------------
 # best_below_top
 # --------------------------------------------------------------------------
 from src.analysis import best_below_top
+
 
 def test_best_below_top_full_fidelity_never_flagged(tmp_path: Path) -> None:
     write_run(tmp_path, [80.0, 85.0, 83.0])
@@ -838,8 +956,13 @@ def test_best_below_top_flags_low_fidelity_best(tmp_path: Path) -> None:
 
 def test_best_below_top_minimized_metric(tmp_path: Path) -> None:
     """For a minimized metric the low-fidelity best is the smaller value."""
-    write_run(tmp_path, [0.30, 0.10, 0.15], fidelities=[2, 17, 52], budget=2,
-              metrics=[{"name": "mmce", "minimize": True}])
+    write_run(
+        tmp_path,
+        [0.30, 0.10, 0.15],
+        fidelities=[2, 17, 52],
+        budget=2,
+        metrics=[{"name": "mmce", "minimize": True}],
+    )
     report = best_below_top(load_runs(tmp_path))
     assert report["below_top"].tolist() == [True]
     assert report["gap"].tolist() == pytest.approx([0.05])
@@ -856,10 +979,12 @@ def test_best_below_top_legacy_files_count_as_top(tmp_path: Path) -> None:
     write_run(tmp_path, [80.0, 85.0], legacy=True)
     assert not best_below_top(load_runs(tmp_path))["below_top"].any()
 
+
 def test_friedman_matches_hand_computation() -> None:
     # 3 instances, 3 methods; ranks per row: (1, 2, 3), (1, 3, 2), (2, 1, 3)
-    values = pd.DataFrame([[0.1, 0.2, 0.3], [0.1, 0.3, 0.2], [0.2, 0.1, 0.3]],
-                          columns=["a", "b", "c"])
+    values = pd.DataFrame(
+        [[0.1, 0.2, 0.3], [0.1, 0.3, 0.2], [0.2, 0.1, 0.3]], columns=["a", "b", "c"]
+    )
     stat, df, p = friedman_test(values)
     # mean ranks 4/3, 2, 8/3 -> 12*3/(3*4) * (16/9 + 4 + 64/9 - 12) = 3 * 8/9
     assert stat == pytest.approx(8 / 3)
@@ -884,6 +1009,7 @@ def test_cd_groups() -> None:
     # a reaches d (2.4 < 2.5): one bar covers everything.
     assert cd_groups(ranks, cd=2.5) == [("a", "b", "c", "d")]
 
+
 def test_holm_hand_example() -> None:
     # m = 3: sorted 0.01, 0.02, 0.04 -> 0.03, 0.04, 0.04 (max-accumulated)
     adjusted = holm(np.array([0.04, 0.01, 0.02]))
@@ -897,21 +1023,32 @@ def test_holm_caps_at_one() -> None:
 def test_wilcoxon_holm_detects_dominance() -> None:
     rng = np.random.default_rng(0)
     base = rng.uniform(0.1, 0.5, size=20)
-    values = pd.DataFrame({"good": base - 0.05, "bad": base + 0.05,
-                           "same": base + rng.normal(0, 1e-3, 20)})
+    values = pd.DataFrame(
+        {"good": base - 0.05, "bad": base + 0.05, "same": base + rng.normal(0, 1e-3, 20)}
+    )
     out = wilcoxon_holm(values).set_index(["a", "b"])
     assert out.loc[("good", "bad"), "significant"]
     assert out.loc[("good", "bad"), "wins_a"] == 20
-    
+
+
 def _two_eval_run() -> pd.DataFrame:
     """One run: a good value at epoch 2, then a worse one at epoch 52."""
-    base = {"scenario": "lcbench", "instance": "1", "optimizer": "x", "seed": 0,
-            "budget": 2, "z_max": 52, "minimize": True}
-    return pd.DataFrame([
-        {**base, "t": 1, "fidelity": 2, "value": 0.1, "spent": 2 / 52},
-        {**base, "t": 2, "fidelity": 52, "value": 0.3, "spent": 2 / 52 + 1},
-        {**base, "t": 3, "fidelity": 2, "value": 0.05, "spent": 4 / 52 + 1},
-    ])
+    base = {
+        "scenario": "lcbench",
+        "instance": "1",
+        "optimizer": "x",
+        "seed": 0,
+        "budget": 2,
+        "z_max": 52,
+        "minimize": True,
+    }
+    return pd.DataFrame(
+        [
+            {**base, "t": 1, "fidelity": 2, "value": 0.1, "spent": 2 / 52},
+            {**base, "t": 2, "fidelity": 52, "value": 0.3, "spent": 2 / 52 + 1},
+            {**base, "t": 3, "fidelity": 2, "value": 0.05, "spent": 4 / 52 + 1},
+        ]
+    )
 
 
 def test_incumbent_all_counts_every_fidelity() -> None:
@@ -921,8 +1058,8 @@ def test_incumbent_all_counts_every_fidelity() -> None:
 
 def test_incumbent_top_counts_only_top_fidelity() -> None:
     inc = incumbent_traces(_two_eval_run(), fidelity="top")["incumbent"].tolist()
-    assert np.isnan(inc[0])           # no epoch-52 evaluation yet
-    assert inc[1:] == [0.3, 0.3]      # the later epoch-2 value 0.05 does not count
+    assert np.isnan(inc[0])  # no epoch-52 evaluation yet
+    assert inc[1:] == [0.3, 0.3]  # the later epoch-2 value 0.05 does not count
 
 
 def test_incumbent_rejects_unknown_fidelity() -> None:
