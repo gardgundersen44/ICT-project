@@ -42,6 +42,7 @@ Z_MAX = 52
 # 1. Fake BenchmarkSet
 # --------------------------------------------------------------------------
 
+
 class FakeBench:
     """Minimal stand-in for ``yahpo_gym.BenchmarkSet``.
 
@@ -86,7 +87,7 @@ def make_evaluator(
     kind: str = "lcbench",
     minimize: bool = False,
     cost_scale: float = 1.0,
-    ) -> tuple[Evaluator, FakeBench]:
+) -> tuple[Evaluator, FakeBench]:
     """Build an ``Evaluator`` on a fake bench; return both."""
     hps, chosen = lcbench_like() if kind == "lcbench" else rbv2_like()
     bench = FakeBench(hps)
@@ -115,6 +116,7 @@ def assert_untouched(ev: Evaluator, bench: FakeBench) -> None:
 # --------------------------------------------------------------------------
 # 2. Construction
 # --------------------------------------------------------------------------
+
 
 def test_init_integer_fidelity() -> None:
     ev, bench = make_evaluator()
@@ -147,6 +149,7 @@ def test_init_state() -> None:
 # 3. Fidelity resolution
 # --------------------------------------------------------------------------
 
+
 def test_default_is_full_fidelity() -> None:
     """Full-fidelity optimizers pass no fidelity: epoch = z_max, cost 1."""
     ev, bench = make_evaluator()
@@ -157,17 +160,20 @@ def test_default_is_full_fidelity() -> None:
     assert ev.spent == 1.0
 
 
-@pytest.mark.parametrize(("requested", "expected"), [
-    (1.93, 2),                 # Hyperband rungs for z_max = 52, eta = 3
-    (5.78, 6),
-    (17.33, 17),
-    (52.0000001, 52),          # float noise above z_max is rounded, not rejected
-    (2.5, 2),                  # round half to even, as in YAHPO's wrappers
-    (3.5, 4),
-    (1, 1),
-    (np.float64(17.33), 17),   # numpy scalars from DEHB/SMAC
-    (np.int64(6), 6),
-])
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        (1.93, 2),  # Hyperband rungs for z_max = 52, eta = 3
+        (5.78, 6),
+        (17.33, 17),
+        (52.0000001, 52),  # float noise above z_max is rounded, not rejected
+        (2.5, 2),  # round half to even, as in YAHPO's wrappers
+        (3.5, 4),
+        (1, 1),
+        (np.float64(17.33), 17),  # numpy scalars from DEHB/SMAC
+        (np.int64(6), 6),
+    ],
+)
 def test_integer_fidelity_rounded(requested: Any, expected: int) -> None:
     ev, bench = make_evaluator()
     ev.evaluate(cfg(), fidelity=requested)
@@ -188,12 +194,19 @@ def test_continuous_fidelity_not_rounded() -> None:
     assert ev.archive[0]["cost"] == pytest.approx(0.37)
 
 
-@pytest.mark.parametrize("bad", [
-    0, 0.4,                    # 0.4 rounds to 0, below z_min = 1
-    53, 52.6,                  # 52.6 rounds to 53, above z_max
-    -1,
-    math.nan, math.inf, -math.inf,
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        0,
+        0.4,  # 0.4 rounds to 0, below z_min = 1
+        53,
+        52.6,  # 52.6 rounds to 53, above z_max
+        -1,
+        math.nan,
+        math.inf,
+        -math.inf,
+    ],
+)
 def test_invalid_integer_fidelity_rejected(bad: float) -> None:
     ev, bench = make_evaluator()
     with pytest.raises(ValueError):
@@ -209,11 +222,14 @@ def test_invalid_continuous_fidelity_rejected(bad: float) -> None:
     assert_untouched(ev, bench)
 
 
-@pytest.mark.parametrize(("kind", "key"), [
-    ("lcbench", "epoch"),
-    ("rbv2", "trainsize"),
-    ("rbv2", "repl"),          # fixed fidelity parameters are rejected too
-])
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [
+        ("lcbench", "epoch"),
+        ("rbv2", "trainsize"),
+        ("rbv2", "repl"),  # fixed fidelity parameters are rejected too
+    ],
+)
 def test_config_with_fidelity_key_rejected(kind: str, key: str) -> None:
     ev, bench = make_evaluator(kind=kind)
     with pytest.raises(ValueError, match="fidelity parameter"):
@@ -240,6 +256,7 @@ def test_config_not_modified() -> None:
 # --------------------------------------------------------------------------
 # 4. Cost and budget
 # --------------------------------------------------------------------------
+
 
 def test_promotion_charged_in_full() -> None:
     """Same config at 2 → 6 → 17 → 52 costs 77/52: no credit for earlier rungs."""
@@ -328,6 +345,7 @@ def test_invalid_call_does_not_exhaust() -> None:
 # 5. can_afford
 # --------------------------------------------------------------------------
 
+
 def test_can_afford_matches_evaluate() -> None:
     """After 51/52 spent: 1 epoch fits exactly, 2 epochs do not."""
     ev, _ = make_evaluator(budget=1.0)
@@ -335,7 +353,7 @@ def test_can_afford_matches_evaluate() -> None:
         ev.evaluate(cfg(), fidelity=17)
     assert ev.can_afford(1)
     assert not ev.can_afford(2)
-    assert not ev.can_afford()          # full fidelity
+    assert not ev.can_afford()  # full fidelity
 
 
 def test_can_afford_has_no_side_effects() -> None:
@@ -374,6 +392,7 @@ def test_full_fidelity_loop_condition() -> None:
 # --------------------------------------------------------------------------
 # 6. Return values and archive
 # --------------------------------------------------------------------------
+
 
 def test_maximized_metric_returned_negated() -> None:
     """Optimizers always minimize; the archive keeps the raw value."""
@@ -415,15 +434,24 @@ def test_lcbench_low_fidelity_reaches_surrogate(tmp_path: Path) -> None:
 
     local_config.init_config()
     local_config.set_data_path(str(DATA_PATH))
-    args = parse_args([
-        "--scenario", "lcbench",
-        "--instances", INSTANCE,
-        "--objectives", "accuracy",
-        "--optimizers", "rnd",
-        "--budget-size", "3",
-        "--out-path", str(tmp_path / "out"),
-        "--data-path", str(DATA_PATH),
-    ])
+    args = parse_args(
+        [
+            "--scenario",
+            "lcbench",
+            "--instances",
+            INSTANCE,
+            "--objectives",
+            "accuracy",
+            "--optimizers",
+            "rnd",
+            "--budget-size",
+            "3",
+            "--out-path",
+            str(tmp_path / "out"),
+            "--data-path",
+            str(DATA_PATH),
+        ]
+    )
     suite = resolve_suite(args)
     task = suite.tasks[0]
     spec = suite.scenarios[task.scenario]
@@ -437,8 +465,10 @@ def test_lcbench_low_fidelity_reaches_surrogate(tmp_path: Path) -> None:
     assert [e["config"]["epoch"] for e in ev.archive] == [2, 52]
     assert ev.spent == pytest.approx(54 / 52)
     assert low != high
-    
+
+
 # --- cost_scale (Random x4: 4x the evaluations at 1/4 cost each) ---
+
 
 def test_cost_scale_default_is_one() -> None:
     ev, _ = make_evaluator()
@@ -491,12 +521,13 @@ def test_cost_scale_invalid_rejected_before_side_effects(bad: float) -> None:
     """An invalid scale raises before the bench is touched (no set_instance)."""
     hps, chosen = lcbench_like()
     bench = FakeBench(hps)
-    spec = SimpleNamespace(metrics=(Column("val_accuracy", minimize=False),),
-                           budget=126.0, fidelity_param=chosen)
+    spec = SimpleNamespace(
+        metrics=(Column("val_accuracy", minimize=False),), budget=126.0, fidelity_param=chosen
+    )
     with pytest.raises(ValueError, match="cost_scale"):
         Evaluator(bench, SimpleNamespace(instance=INSTANCE), spec, cost_scale=bad)
     assert bench.instance is None
-    
+
     def test_n_objectives() -> None:
         ev, _ = make_evaluator()
         assert ev.n_objectives == 1

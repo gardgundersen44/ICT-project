@@ -2,13 +2,14 @@
 
 Usage
 -----
-    uv run python -m scripts.appendix_tables results/final results/final_mo --out results/appendix
+    uv run python -m scripts.appendix_tables results/final_so results/final_mo --out results/appendix
 
 Writes ``<out>/<study>_settings.csv`` (optimizer, setting, value) and
 ``<out>/<study>_wall_times.csv`` (n, mean, median, max, CPU hours, share),
 where ``<study>`` is the run folder's name. Fails if an optimizer's settings
 differ between its runs.
 """
+
 import argparse
 import json
 import sys
@@ -63,8 +64,11 @@ def collect(run_dir: Path) -> tuple[dict[str, dict], dict[str, list[float]], set
 
 def settings_table(settings: dict[str, dict]) -> pd.DataFrame:
     """Long table: one row per (optimizer, setting)."""
-    rows = [{"optimizer": opt, "setting": key, "value": json.dumps(value)}
-            for opt, s in sorted(settings.items()) for key, value in s.items()]
+    rows = [
+        {"optimizer": opt, "setting": key, "value": json.dumps(value)}
+        for opt, s in sorted(settings.items())
+        for key, value in s.items()
+    ]
     return pd.DataFrame(rows, columns=["optimizer", "setting", "value"])
 
 
@@ -74,8 +78,12 @@ def wall_time_table(times: dict[str, list[float]]) -> pd.DataFrame:
     out = df.groupby("optimizer")["seconds"].agg(["count", "mean", "median", "max", "sum"])
     out["cpu_hours"] = out["sum"] / 3600
     out["share"] = out["sum"] / out["sum"].sum()
-    return (out.drop(columns="sum").rename(columns={"count": "n"})
-               .sort_values("mean", ascending=False).reset_index())
+    return (
+        out.drop(columns="sum")
+        .rename(columns={"count": "n"})
+        .sort_values("mean", ascending=False)
+        .reset_index()
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -96,8 +104,10 @@ def main(argv: list[str] | None = None) -> None:
         wt = wall_time_table(times)
         wt.to_csv(args.out / f"{study}_wall_times.csv", index=False, float_format="%.4g")
 
-        print(f"== {study}: {len(settings)} optimizers, "
-              f"{sum(len(t) for t in times.values())} runs with wall time")
+        print(
+            f"== {study}: {len(settings)} optimizers, "
+            f"{sum(len(t) for t in times.values())} runs with wall time"
+        )
         print(wt.to_string(index=False, float_format=lambda x: f"{x:.3g}"))
         print(f"total CPU hours: {wt['cpu_hours'].sum():.2f}")
         if len(versions) == 1:

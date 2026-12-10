@@ -19,15 +19,23 @@ DATA_PATH = Path(os.environ.get("STRATA_DATA_PATH", "../yahpo_data"))
 # Hard-coded because parametrize runs at import time, before YAHPO is
 # configured. All 14 YAHPO Gym v1 scenarios.
 SCENARIOS = (
-    "lcbench", "nb301",
-    "rbv2_svm", "rbv2_ranger", "rbv2_rpart", "rbv2_glmnet",
-    "rbv2_xgboost", "rbv2_aknn", "rbv2_super",
-    "iaml_ranger", "iaml_rpart", "iaml_glmnet", "iaml_xgboost", "iaml_super",
+    "lcbench",
+    "nb301",
+    "rbv2_svm",
+    "rbv2_ranger",
+    "rbv2_rpart",
+    "rbv2_glmnet",
+    "rbv2_xgboost",
+    "rbv2_aknn",
+    "rbv2_super",
+    "iaml_ranger",
+    "iaml_rpart",
+    "iaml_glmnet",
+    "iaml_xgboost",
+    "iaml_super",
 )
 
-pytestmark = pytest.mark.skipif(
-    not DATA_PATH.exists(), reason="YAHPO data not available"
-)
+pytestmark = pytest.mark.skipif(not DATA_PATH.exists(), reason="YAHPO data not available")
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -62,9 +70,7 @@ def test_parents_precede_children(scenario: str) -> None:
 def test_sampled_configs_are_valid(scenario: str) -> None:
     """TPE-sampled configurations are valid in every YAHPO search space."""
     _, space = opt_space(scenario)
-    study = optuna.create_study(
-        direction="minimize", sampler=optuna.samplers.TPESampler(seed=0)
-    )
+    study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=0))
     for _ in range(25):
         config = sample_config(study.ask(), space)
         space.check_configuration(Configuration(space, values=config))

@@ -1,13 +1,27 @@
-"""Multi-objective analysis: normalization, Pareto fronts, hypervolume indicator.
+"""Multi-objective analysis: normalization, Pareto fronts and the hypervolume indicator.
 
-Follows YAHPO Gym's ``analyze_mo.R`` (emoa 0.5-0.1): per instance, each
-objective (oriented for minimization) is min-max normalized over all
-evaluations of all methods; the reference front P* is the non-dominated set
-of all evaluations; the reference point is r = (2, 2) (normalized max + 1);
-a run's indicator after t evaluations is
-HVI_t = HV(P*; r) - HV(P_t; r) >= 0, lower is better.
-Two objectives only (exact sweep hypervolume).
+This module turns two-objective runs into one performance value per run and
+budget point. It does the following:
+
+1. Load the results with both objectives oriented for minimization.
+   Maximized metrics such as accuracy are negated.
+2. Normalize each objective per instance to [0, 1] over all evaluations of
+   all methods.
+3. Build the reference front P*, the non-dominated set of all evaluations on
+   the instance.
+4. Compute each run's hypervolume indicator after every evaluation:
+   HVI_t = HV(P*; r) - HV(P_t; r) >= 0. Lower is better.
+
+The result plays the role of normalized regret in the single-objective
+study. The grid, ranks and tests of ``analysis`` are reused with
+``value="hvi"``.
+
+Definitions follow YAHPO Gym's ``analyze_mo.R`` (emoa 0.5-0.1). The
+reference point r = (2, 2) is the normalized maximum plus 1. Every
+normalized point lies strictly below it, so the extreme points of a front
+still contribute. Two objectives only, with an exact sweep hypervolume.
 """
+
 from pathlib import Path
 
 import numpy as np
@@ -16,8 +30,13 @@ import pandas as pd
 from src.analysis import KEYS, check_unique_runs, iter_results
 
 OBJECTIVES = ("f1", "f2")
-REF_POINT = (2.0, 2.0)  # normalized max (1) + 1, as YAHPO
+"""Columns of the two minimization-oriented objectives, in metric order."""
+
+REF_POINT = (2.0, 2.0)
+"""Reference point in normalized coordinates: normalized maximum (1) plus 1, as YAHPO."""
+
 HV_TOL = 1e-12
+"""Tolerance below zero for HVI before it is treated as an error (rounding only)."""
 
 
 def load_mo_runs(run_dir: Path) -> tuple[pd.DataFrame, list[str]]:
@@ -56,22 +75,24 @@ def load_mo_runs(run_dir: Path) -> tuple[pd.DataFrame, list[str]]:
             raise ValueError(f"{file}: objectives {these} differ from {names}.")
         signs = [1.0 if m["minimize"] else -1.0 for m in metrics]
         for entry in archive:
-            rows.append({
-                "scenario": meta["scenario"],
-                "instance": str(meta["instance"]),
-                "optimizer": meta["optimizer"],
-                "seed": int(meta["seed"]),
-                "budget": meta["budget"],
-                "z_max": meta.get("z_max"),
-                "t": entry["index"] + 1,
-                "fidelity": entry.get("fidelity"),
-                "cost": float(entry["cost"]),
-                "spent": float(entry["spent"]),
-                "f1": signs[0] * float(entry["values"][0]),
-                "f2": signs[1] * float(entry["values"][1]),
-                "metric": ",".join(these),
-                "minimize": ",".join(str(bool(m["minimize"])) for m in metrics),
-            })
+            rows.append(
+                {
+                    "scenario": meta["scenario"],
+                    "instance": str(meta["instance"]),
+                    "optimizer": meta["optimizer"],
+                    "seed": int(meta["seed"]),
+                    "budget": meta["budget"],
+                    "z_max": meta.get("z_max"),
+                    "t": entry["index"] + 1,
+                    "fidelity": entry.get("fidelity"),
+                    "cost": float(entry["cost"]),
+                    "spent": float(entry["spent"]),
+                    "f1": signs[0] * float(entry["values"][0]),
+                    "f2": signs[1] * float(entry["values"][1]),
+                    "metric": ",".join(these),
+                    "minimize": ",".join(str(bool(m["minimize"])) for m in metrics),
+                }
+            )
     df = pd.DataFrame(rows)
     check_unique_runs(df)
     return df.sort_values([*KEYS, "t"]).reset_index(drop=True), names
@@ -134,10 +155,15 @@ def nondominated(points: np.ndarray) -> np.ndarray:
 def hypervolume_2d(points: np.ndarray, ref: tuple[float, float] = REF_POINT) -> float:
     """Exact hypervolume of a 2-D point set w.r.t. ``ref`` (minimization).
 
+    With the non-dominated points sorted by f1 ascending (f2 then strictly
+    descending), the dominated region splits into vertical strips::
+
+        HV = sum_i (f1_{i+1} - f1_i) * (r2 - f2_i),   with f1_{m+1} = r1.
+
     Parameters
     ----------
     points : array_like, shape (n, 2)
-        Any points; dominated ones and points not strictly below ``ref``
+        Any points. Dominated ones and points not strictly below ``ref``
         contribute nothing.
     ref : tuple of float, default (2, 2)
         Reference point.
@@ -157,7 +183,7 @@ def hypervolume_2d(points: np.ndarray, ref: tuple[float, float] = REF_POINT) -> 
 
 
 def hv_trace(points: np.ndarray, ref: tuple[float, float] = REF_POINT) -> np.ndarray:
-    """Hypervolume of the first t points, for t = 1..n.
+    """Hypervolume of the first t points, for t = 1, ..., n.
 
     The front is updated only when a new point is not weakly dominated by
     it, so the trace is non-decreasing.
@@ -167,10 +193,12 @@ def hv_trace(points: np.ndarray, ref: tuple[float, float] = REF_POINT) -> np.nda
     points : array_like, shape (n, 2)
         Evaluations in the order they were made.
     ref : tuple of float, default (2, 2)
+        Reference point.
 
     Returns
     -------
     np.ndarray, shape (n,)
+        Hypervolume of the run's front after each evaluation.
     """
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
     out = np.empty(len(pts))
@@ -186,18 +214,24 @@ def hv_trace(points: np.ndarray, ref: tuple[float, float] = REF_POINT) -> np.nda
 def hvi_traces(df: pd.DataFrame, ref: tuple[float, float] = REF_POINT) -> pd.DataFrame:
     """Normalized hypervolume indicator after every evaluation of every run.
 
+    A run's evaluations are a subset of all evaluations on the instance, so
+    its hypervolume can never exceed HV(P*). HVI is therefore non-negative
+    and non-increasing along a run. It is 0 once the run has found the whole
+    reference front.
+
     Parameters
     ----------
     df : pd.DataFrame
         Output of ``load_mo_runs``.
     ref : tuple of float, default (2, 2)
+        Reference point in normalized coordinates.
 
     Returns
     -------
     pd.DataFrame
-        ``df`` normalized (``g1``, ``g2``) with ``hv`` (run's front so far),
-        ``hv_ref`` (instance's reference front P*), ``hvi = hv_ref - hv``
-        and ``frac = spent / budget``.
+        ``df`` normalized (``g1``, ``g2``) with ``hv`` (the run's front so
+        far), ``hv_ref`` (the instance's reference front P*),
+        ``hvi = hv_ref - hv`` and ``frac = spent / budget``.
 
     Raises
     ------
@@ -210,7 +244,7 @@ def hvi_traces(df: pd.DataFrame, ref: tuple[float, float] = REF_POINT) -> pd.Dat
     for _, inst in df.groupby(["scenario", "instance"]):
         hv_ref = hypervolume_2d(inst[["g1", "g2"]].to_numpy(), ref)
         df.loc[inst.index, "hv_ref"] = hv_ref
-        for _, run in inst.groupby(KEYS[2:]):          # optimizer, seed
+        for _, run in inst.groupby(KEYS[2:]):  # optimizer, seed
             df.loc[run.index, "hv"] = hv_trace(run[["g1", "g2"]].to_numpy(), ref)
     df["hvi"] = df["hv_ref"] - df["hv"]
     if (df["hvi"] < -HV_TOL).any():

@@ -89,6 +89,7 @@ def supported_n_obj(name: str) -> int:
 # 1. Fake evaluator
 # --------------------------------------------------------------------------
 
+
 def make_space(seed: int | None = None) -> ConfigurationSpace:
     """Small conditional space covering all YAHPO structures.
 
@@ -104,16 +105,18 @@ def make_space(seed: int | None = None) -> ConfigurationSpace:
     b_kind = CategoricalHyperparameter("b.kind", ["p", "q"])
     b_z = UniformFloatHyperparameter("b.z", 0.0, 1.0)
     cs.add_hyperparameters([learner, task, a_x, a_k, b_y, b_kind, b_z])
-    cs.add_conditions([
-        EqualsCondition(a_x, learner, "a"),
-        EqualsCondition(a_k, learner, "a"),
-        EqualsCondition(b_y, learner, "b"),
-        EqualsCondition(b_kind, learner, "b"),
-        AndConjunction(
-            EqualsCondition(b_z, b_kind, "p"),
-            EqualsCondition(b_z, learner, "b"),
-        ),
-    ])
+    cs.add_conditions(
+        [
+            EqualsCondition(a_x, learner, "a"),
+            EqualsCondition(a_k, learner, "a"),
+            EqualsCondition(b_y, learner, "b"),
+            EqualsCondition(b_kind, learner, "b"),
+            AndConjunction(
+                EqualsCondition(b_z, b_kind, "p"),
+                EqualsCondition(b_z, learner, "b"),
+            ),
+        ]
+    )
     return cs
 
 
@@ -125,15 +128,17 @@ def make_flat_space(seed: int | None = None) -> ConfigurationSpace:
     categorical and log-float conversions.
     """
     cs = ConfigurationSpace(seed=seed)
-    cs.add_hyperparameters([
-        Constant("learner", "a"),
-        Constant("task_id", INSTANCE),
-        UniformFloatHyperparameter("a.x", 0.0, 1.0),
-        UniformIntegerHyperparameter("a.units", 64, 1024, log=True),
-        UniformIntegerHyperparameter("a.k", 1, 10),
-        UniformFloatHyperparameter("a.lr", 1e-4, 1e-1, log=True),
-        CategoricalHyperparameter("a.kind", ["p", "q"]),
-    ])
+    cs.add_hyperparameters(
+        [
+            Constant("learner", "a"),
+            Constant("task_id", INSTANCE),
+            UniformFloatHyperparameter("a.x", 0.0, 1.0),
+            UniformIntegerHyperparameter("a.units", 64, 1024, log=True),
+            UniformIntegerHyperparameter("a.k", 1, 10),
+            UniformFloatHyperparameter("a.lr", 1e-4, 1e-1, log=True),
+            CategoricalHyperparameter("a.kind", ["p", "q"]),
+        ]
+    )
     return cs
 
 
@@ -168,8 +173,13 @@ class FakeEvaluator:
     z_max = Z_MAX
     fidelity_is_int = True
 
-    def __init__(self, budget: float = BUDGET, n_objectives: int = 1,
-                 conditional: bool = True, cost_scale: float = 1.0) -> None:
+    def __init__(
+        self,
+        budget: float = BUDGET,
+        n_objectives: int = 1,
+        conditional: bool = True,
+        cost_scale: float = 1.0,
+    ) -> None:
         self.budget = budget
         self.n_objectives = n_objectives
         self.conditional = conditional
@@ -218,21 +228,27 @@ class FakeEvaluator:
         # Lower fidelity is uniformly worse on the first objective: rank-preserving.
         values = (f[0] + FIDELITY_BIAS * (1 - z / Z_MAX), *f[1:])
         self.spent += cost
-        self.archive.append({
-            "index": len(self.archive),
-            "fidelity": z,
-            "cost": cost,
-            "spent": self.spent,
-            "config": dict(config),
-            "values": values,
-        })
+        self.archive.append(
+            {
+                "index": len(self.archive),
+                "fidelity": z,
+                "cost": cost,
+                "spent": self.spent,
+                "config": dict(config),
+                "values": values,
+            }
+        )
         return values
 
 
 def make_fake(name: str, budget: float = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
     """Fake evaluator configured for optimizer ``name``, as ``run_job`` would."""
-    return FakeEvaluator(budget=budget, n_objectives=n_objectives,
-                         conditional=conditional(name), cost_scale=cost_scale(name))
+    return FakeEvaluator(
+        budget=budget,
+        n_objectives=n_objectives,
+        conditional=conditional(name),
+        cost_scale=cost_scale(name),
+    )
 
 
 def run(name: str, seed: int = 0, budget: float = BUDGET, n_objectives: int = 1) -> FakeEvaluator:
@@ -263,6 +279,7 @@ COND_IDS = [f"{n}-{k}obj" for n, k in COND_CASES]
 # --------------------------------------------------------------------------
 # 2. Contract tests (all optimizers)
 # --------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("name", list(OPTIMIZERS))
 def test_flags(name: str) -> None:
@@ -386,6 +403,7 @@ def test_settings_identical_across_instances(key: str) -> None:
 # 3. Multi-fidelity contract tests
 # --------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize("name", MF)
 def test_mf_runs_until_exhausted(name: str) -> None:
     """The wrapper keeps going until the evaluator refuses a call."""
@@ -424,14 +442,18 @@ def test_mf_more_evaluations_than_full_budget(name: str) -> None:
 # 4. Optimizer-specific tests
 # --------------------------------------------------------------------------
 
+
 def _best(name: str, seed: int, budget: int) -> float:
     return min(e["values"][0] for e in run(name, seed=seed, budget=budget).archive)
 
 
 # --- Optuna TPE (single-objective) ---
 
-@pytest.mark.skipif(OPTUNA_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+
+@pytest.mark.skipif(
+    OPTUNA_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
+    reason="registry names differ",
+)
 def test_optuna_ff_beats_random_on_smooth_objective() -> None:
     """TPE should find a better incumbent than random search on average.
 
@@ -457,9 +479,11 @@ def test_optuna_ff_concentrates_after_startup() -> None:
 
 # --- SMAC (single-objective) ---
 
+
 @pytest.mark.slow
-@pytest.mark.skipif(SMAC_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+@pytest.mark.skipif(
+    SMAC_FF_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS, reason="registry names differ"
+)
 def test_smac_ff_beats_random_on_smooth_objective() -> None:
     """The RF model should beat random search after its Sobol initial design.
 
@@ -496,15 +520,20 @@ def test_smac_ff_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 # --- Random x4 ---
 
-@pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+
+@pytest.mark.skipif(
+    RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
+    reason="registry names differ",
+)
 def test_random_x4_makes_four_times_the_calls() -> None:
     """Same budget, cost 1/4 per call: 4x the evaluations of plain random search."""
     assert len(run(RANDOM_X4_NAME).archive) == 4 * len(run(RANDOM_NAME).archive)
 
 
-@pytest.mark.skipif(RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+@pytest.mark.skipif(
+    RANDOM_X4_NAME not in OPTIMIZERS or RANDOM_NAME not in OPTIMIZERS,
+    reason="registry names differ",
+)
 def test_random_x4_extends_random_with_same_seed() -> None:
     """Same sampler and seed: Random x4's first B configs are exactly Random's."""
     rnd = [e["config"] for e in run(RANDOM_NAME, seed=2).archive]
@@ -518,6 +547,7 @@ def test_random_x4_settings_record_scale() -> None:
 
 
 # --- NSGA-II ---
+
 
 @pytest.mark.skipif(NSGA2_NAME not in OPTIMIZERS, reason="registry name differs")
 def test_nsga2_settings() -> None:
@@ -548,7 +578,8 @@ def test_nsga2_offspring_inherit_parent_values() -> None:
     def inherited(entry: dict[str, Any]) -> bool:
         return any(
             math.isclose(entry["config"][p], v, rel_tol=1e-9, abs_tol=1e-12)
-            for p in params for v in parents[p]
+            for p in params
+            for v in parents[p]
         )
 
     assert sum(inherited(e) for e in later) > 0
@@ -556,8 +587,10 @@ def test_nsga2_offspring_inherit_parent_values() -> None:
 
 # --- MOTPE ---
 
-@pytest.mark.skipif(MOTPE_NAME not in OPTIMIZERS or OPTUNA_FF_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+
+@pytest.mark.skipif(
+    MOTPE_NAME not in OPTIMIZERS or OPTUNA_FF_NAME not in OPTIMIZERS, reason="registry names differ"
+)
 def test_motpe_matches_optuna_ff_settings() -> None:
     """MOTPE uses the same TPE settings as optuna-FF, so the two are comparable."""
     motpe = OPTIMIZERS[MOTPE_NAME]().settings
@@ -586,19 +619,32 @@ def _real_evaluator(name: str, objectives: list[str], budget: int, tmp_path: Pat
 
     local_config.init_config()
     local_config.set_data_path(str(DATA_PATH))
-    args = parse_args([
-        "--scenario", "lcbench",
-        "--instances", "3945",
-        "--objectives", *objectives,
-        "--optimizers", name,
-        "--budget-size", str(budget),
-        "--out-path", str(tmp_path / "out"),
-        "--data-path", str(DATA_PATH),
-    ])
+    args = parse_args(
+        [
+            "--scenario",
+            "lcbench",
+            "--instances",
+            "3945",
+            "--objectives",
+            *objectives,
+            "--optimizers",
+            name,
+            "--budget-size",
+            str(budget),
+            "--out-path",
+            str(tmp_path / "out"),
+            "--data-path",
+            str(DATA_PATH),
+        ]
+    )
     suite = resolve_suite(args)
     task = suite.tasks[0]
-    return Evaluator(BenchmarkSet(task.scenario), task, suite.scenarios[task.scenario],
-                     cost_scale=cost_scale(name))
+    return Evaluator(
+        BenchmarkSet(task.scenario),
+        task,
+        suite.scenarios[task.scenario],
+        cost_scale=cost_scale(name),
+    )
 
 
 @pytest.mark.skipif(not DATA_PATH.exists(), reason="YAHPO data not available")
@@ -620,7 +666,8 @@ def test_yahpo_smoke_multi_objective(name: str, tmp_path: Path) -> None:
     OPTIMIZERS[name]().optimize(evaluator, 0)
     assert_budget_used(name, evaluator, 8)
     assert all(len(entry["values"]) == 2 for entry in evaluator.archive)
-    
+
+
 @pytest.mark.skipif(PAREGO_NAME not in OPTIMIZERS, reason="registry name differs")
 def test_parego_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Like smac-FF: SMAC's run logs go to a removed temporary directory."""
@@ -637,8 +684,9 @@ def test_parego_leaves_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert set(glob.glob(pattern)) == before
 
 
-@pytest.mark.skipif(PAREGO_NAME not in OPTIMIZERS or SMAC_FF_NAME not in OPTIMIZERS,
-                    reason="registry names differ")
+@pytest.mark.skipif(
+    PAREGO_NAME not in OPTIMIZERS or SMAC_FF_NAME not in OPTIMIZERS, reason="registry names differ"
+)
 def test_parego_matches_smac_ff_settings() -> None:
     """Same facade, intensifier and retraining as smac-FF; only the scalarization differs."""
     parego = OPTIMIZERS[PAREGO_NAME]().settings

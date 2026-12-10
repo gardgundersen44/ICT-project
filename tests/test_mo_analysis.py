@@ -1,14 +1,19 @@
 """Tests for src.mo_analysis: normalization, fronts, hypervolume, HVI traces."""
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from src.mo_analysis import (
-    hv_trace, hvi_traces, hypervolume_2d, nondominated, normalize_objectives,
+    hv_trace,
+    hvi_traces,
+    hypervolume_2d,
+    nondominated,
+    normalize_objectives,
 )
 
-
 # --- nondominated ---
+
 
 def test_nondominated_removes_dominated_and_duplicates() -> None:
     pts = [[0, 1], [1, 0], [1, 1], [0, 1], [0.5, 1]]
@@ -27,6 +32,7 @@ def test_nondominated_sorted_by_f1() -> None:
 
 
 # --- hypervolume_2d ---
+
 
 def test_hv_single_point() -> None:
     assert hypervolume_2d([[0.5, 0.5]], (2, 2)) == pytest.approx(2.25)
@@ -58,6 +64,7 @@ def test_hv_matches_monte_carlo() -> None:
 
 # --- hv_trace ---
 
+
 def test_hv_trace_non_decreasing_and_ends_at_full_hv() -> None:
     pts = np.random.default_rng(2).random((60, 2))
     trace = hv_trace(pts)
@@ -67,21 +74,37 @@ def test_hv_trace_non_decreasing_and_ends_at_full_hv() -> None:
 
 def test_hv_trace_flat_on_dominated_point() -> None:
     trace = hv_trace([[0.2, 0.2], [0.5, 0.5], [0.1, 0.9]])
-    assert trace[1] == trace[0]           # (0.5, 0.5) is dominated by (0.2, 0.2)
-    assert trace[2] > trace[1]            # (0.1, 0.9) extends the front
+    assert trace[1] == trace[0]  # (0.5, 0.5) is dominated by (0.2, 0.2)
+    assert trace[2] > trace[1]  # (0.1, 0.9) extends the front
 
 
 # --- normalization and HVI ---
 
+
 def _mo_frame() -> pd.DataFrame:
     """Two runs on one instance; run b contains the whole reference front."""
-    base = {"scenario": "lcbench", "instance": "1", "budget": 3, "z_max": 52,
-            "fidelity": 52, "cost": 1.0}
+    base = {
+        "scenario": "lcbench",
+        "instance": "1",
+        "budget": 3,
+        "z_max": 52,
+        "fidelity": 52,
+        "cost": 1.0,
+    }
     rows = []
     for opt, pts in (("a", [(10, 5), (8, 6), (9, 4)]), ("b", [(6, 8), (7, 3), (12, 2)])):
         for t, (f1, f2) in enumerate(pts, start=1):
-            rows.append({**base, "optimizer": opt, "seed": 0, "t": t, "spent": float(t),
-                         "f1": float(f1), "f2": float(f2)})
+            rows.append(
+                {
+                    **base,
+                    "optimizer": opt,
+                    "seed": 0,
+                    "t": t,
+                    "spent": float(t),
+                    "f1": float(f1),
+                    "f2": float(f2),
+                }
+            )
     return pd.DataFrame(rows)
 
 
