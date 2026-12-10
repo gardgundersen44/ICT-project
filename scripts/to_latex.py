@@ -1,0 +1,651 @@
+"""Turn the analysis CSVs into LaTeX tables for the report.
+
+The script reads the CSV files written by ``analyze.py`` and
+``scripts/appendix_tables.py``. It writes one ``.tex`` file per table. Each
+file holds only a booktabs ``tabular``, so the ``table`` environment with
+its caption and label stays in the report. The tables need the
+``booktabs`` package and nothing else.
+
+Tables written to ``--out``:
+
+* ``friedman.tex``: Friedman statistic, p-value and Nemenyi critical
+  difference at 25 % and 100 % of the budget, for both studies.
+* ``summary_so_regret.tex``, ``summary_so_rank.tex``,
+  ``summary_mo_hvi.tex``, ``summary_mo_rank.tex``: mean ± SE over
+  instances at 10, 25, 50 and 100 % of the budget. The best mean in each
+  column is bold.
+* ``wilcoxon_so.tex``, ``wilcoxon_mo.tex``: pairwise Wilcoxon signed-rank
+  tests with Holm correction at 25 % and 100 % side by side.
+* ``incumbent_sensitivity.tex``: mean rank and mean regret with the
+  incumbent taken over all fidelities and over the top fidelity only.
+* ``settings_so.tex``, ``settings_mo.tex``: optimizer settings.
+* ``wall_times_so.tex``, ``wall_times_mo.tex``: wall time per run.
+
+Usage::
+
+    uv run python -m scripts.to_latex
+    uv run python -m scripts.to_latex --out results/tables
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import pandas as pd
+
+from src.plotting import STYLES
+
+SO_ORDER: list[str] = [
+    "rnd",
+    "optuna-FF",
+    "smac-FF",
+    "hyperband",
+    "smac-HB",
+    "bohb",
+    "dehb",
+    "optuna-TPE",
+]
+"""Single-objective optimizers in table order (full fidelity first)."""
+
+MO_ORDER: list[str] = [
+    "rnd",
+    "rnd-x4",
+    "smac-ParEGO",
+    "optuna-NSGA2",
+    "optuna-MOTPE",
+]
+"""Multi-objective optimizers in table order."""
+
+SUMMARY_TARGETS: list[float] = [0.1, 0.25, 0.5, 1.0]
+"""Budget fractions shown in the mean ± SE tables."""
+
+TEST_TARGETS: list[float] = [0.25, 1.0]
+"""Budget fractions at which the statistical tests were run."""
+
+_LATEX_SPECIAL: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+    "×": r"$\times$",
+}
+
+
+# ---------------------------------------------------------------------------
+# Formatting helpers
+# ---------------------------------------------------------------------------
+
+
+def latex_escape(text: str) -> str:
+    """Escape characters that have a special meaning in LaTeX.
+
+    Parameters
+    ----------
+    text : str
+        Plain text.
+
+    Returns
+    -------
+    str
+        Text that compiles as literal text in LaTeX.
+    """
+    return "".join(_LATEX_SPECIAL.get(c, c) for c in text)
+
+
+def label(optimizer: str) -> str:
+    """Return the display name of an optimizer, escaped for LaTeX.
+
+    Parameters
+    ----------
+    optimizer : str
+        Registry name, such as ``"smac-HB"``.
+
+    Returns
+    -------
+    str
+        The label used in the figure legends. Unknown names are returned
+        as they are.
+    """
+    style = STYLES.get(optimizer)
+    return latex_escape(style.label if style is not None else optimizer)
+
+
+def fmt_num(x: float, sig: int = 3) -> str:
+    """Format a number in math mode with a given number of significant digits.
+
+    Numbers below 1e-3 in absolute value are written as
+    :math:`m \\times 10^{e}`. Math mode gives a proper minus sign.
+
+    Parameters
+    ----------
+    x : float
+        The number.
+    sig : int, default 3
+        Significant digits.
+
+    Returns
+    -------
+    str
+        LaTeX math, including the dollar signs.
+    """
+    if x == 0:
+        return "$0$"
+    if abs(x) < 1e-3:
+        mantissa, exponent = f"{x:.{sig - 1}e}".split("e")
+        return rf"${mantissa} \times 10^{{{int(exponent)}}}$"
+    return f"${x:.{sig}g}$"
+
+
+def fmt_p(p: float) -> str:
+    """Format a p-value.
+
+    Parameters
+    ----------
+    p : float
+        The p-value.
+
+    Returns
+    -------
+    str
+        Two significant digits below 1e-3 and three otherwise, in math mode.
+    """
+    return fmt_num(p, sig=2) if p < 1e-3 else fmt_num(p, sig=3)
+
+
+def se_decimals(se: float, max_decimals: int = 6) -> int:
+    """Return the number of decimals that shows two significant digits of the SE.
+
+    Parameters
+    ----------
+    se : float
+        Standard error.
+    max_decimals : int, default 6
+        Upper limit on the number of decimals.
+
+    Returns
+    -------
+    int
+        Number of decimals. A zero or non-finite SE gives 2.
+    """
+    if se <= 0 or not math.isfinite(se):
+        return 2
+    return min(max_decimals, max(0, 1 - math.floor(math.log10(se))))
+
+
+def fmt_mean_se(mean: float, se: float, decimals: int, bold: bool) -> str:
+    """Format a mean ± SE cell.
+
+    Parameters
+    ----------
+    mean, se : float
+        Mean and standard error.
+    decimals : int
+        Decimals for both numbers.
+    bold : bool
+        Whether to print the cell in bold.
+
+    Returns
+    -------
+    str
+        LaTeX math, including the dollar signs.
+    """
+    body = rf"{mean:.{decimals}f} \pm {se:.{decimals}f}"
+    return rf"$\mathbf{{{body}}}$" if bold else f"${body}$"
+
+
+def pct(target: float) -> str:
+    """Return a budget fraction as a LaTeX percentage, for example ``25\\,\\%``."""
+    return rf"{round(100 * target)}\,\%"
+
+
+def ordered(optimizers: list[str], order: list[str]) -> list[str]:
+    """Sort optimizers by a reference order. Unknown names go last.
+
+    Parameters
+    ----------
+    optimizers : list of str
+        Names present in the data.
+    order : list of str
+        Reference order.
+
+    Returns
+    -------
+    list of str
+        The names in ``optimizers``, sorted.
+    """
+    rank = {name: i for i, name in enumerate(order)}
+    return sorted(optimizers, key=lambda n: (rank.get(n, len(order)), n))
+
+
+def tabular(colspec: str, header: list[str], body: list[str]) -> str:
+    """Wrap header and body lines in a booktabs ``tabular``.
+
+    Parameters
+    ----------
+    colspec : str
+        Column specification, such as ``"lrr"``.
+    header : list of str
+        Header lines, each ending in ``\\\\`` or a rule.
+    body : list of str
+        Body lines. A line ``"\\midrule"`` is passed through.
+
+    Returns
+    -------
+    str
+        The complete ``tabular``, ending in a newline.
+    """
+    lines = [rf"\begin{{tabular}}{{{colspec}}}", r"\toprule", *header, r"\midrule"]
+    lines += [*body, r"\bottomrule", r"\end{tabular}", ""]
+    return "\n".join(lines)
+
+
+def row(cells: list[str]) -> str:
+    """Join table cells into one LaTeX row."""
+    return " & ".join(cells) + r" \\"
+
+
+def at_target(df: pd.DataFrame, target: float) -> pd.DataFrame:
+    """Select the rows of a CSV whose ``target`` column equals a budget fraction.
+
+    The CSVs write the target with different precision (``0.1`` or
+    ``0.1000``), so the comparison is numerical.
+    """
+    return df[(df["target"].astype(float) - target).abs() < 1e-9]
+
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+
+
+def friedman_table(so_dir: Path, mo_dir: Path) -> str:
+    """Friedman test and Nemenyi critical difference for both studies.
+
+    Parameters
+    ----------
+    so_dir, mo_dir : Path
+        Analysis output folders holding ``friedman.csv``.
+
+    Returns
+    -------
+    str
+        The ``tabular``. One row per study and budget level.
+    """
+    header = [
+        row(
+            [
+                "Study",
+                "Budget",
+                r"$\chi^2_F$",
+                "df",
+                "$p$",
+                "$N$",
+                "$k$",
+                "CD",
+            ]
+        )
+    ]
+    body: list[str] = []
+    for study, folder in [("Single-objective", so_dir), ("Multi-objective", mo_dir)]:
+        if body:
+            body.append(r"\midrule")
+        df = pd.read_csv(folder / "friedman.csv")
+        for i, target in enumerate(TEST_TARGETS):
+            r = at_target(df, target).iloc[0]
+            body.append(
+                row(
+                    [
+                        study if i == 0 else "",
+                        pct(target),
+                        f"${r['chi2']:.1f}$",
+                        f"${int(r['df'])}$",
+                        fmt_p(r["p"]),
+                        f"${int(r['n'])}$",
+                        f"${int(r['k'])}$",
+                        f"${r['cd']:.3f}$",
+                    ]
+                )
+            )
+    return tabular("llrrrrrr", header, body)
+
+
+def summary_table(folder: Path, metric: str, order: list[str]) -> str:
+    """Mean ± SE over instances at the budget levels in ``SUMMARY_TARGETS``.
+
+    Parameters
+    ----------
+    folder : Path
+        Analysis output folder holding ``summary.csv``.
+    metric : str
+        Value of the ``metric`` column, such as ``"regret"`` or ``"rank"``.
+    order : list of str
+        Row order of the optimizers.
+
+    Returns
+    -------
+    str
+        The ``tabular``. The lowest mean in each column is bold, since all
+        metrics are minimized. Ranks get two decimals. Other metrics get
+        as many decimals as show two significant digits of the SE.
+    """
+    df = pd.read_csv(folder / "summary.csv")
+    df = df[df["metric"] == metric]
+    optimizers = ordered(df["optimizer"].unique().tolist(), order)
+
+    columns: list[dict[str, str]] = []
+    for target in SUMMARY_TARGETS:
+        sub = at_target(df, target).set_index("optimizer")
+        best = sub["mean"].min()
+        cells: dict[str, str] = {}
+        for opt in optimizers:
+            mean, se = float(sub.at[opt, "mean"]), float(sub.at[opt, "se"])
+            decimals = 2 if metric == "rank" else se_decimals(se)
+            is_best = math.isclose(mean, best, rel_tol=0, abs_tol=1e-12)
+            cells[opt] = fmt_mean_se(mean, se, decimals, is_best)
+        columns.append(cells)
+
+    header = [row(["Optimizer", *[pct(t) for t in SUMMARY_TARGETS]])]
+    body = [row([label(opt), *[col[opt] for col in columns]]) for opt in optimizers]
+    return tabular("l" + "c" * len(SUMMARY_TARGETS), header, body)
+
+
+def wilcoxon_table(folder: Path) -> str:
+    """Pairwise Wilcoxon signed-rank tests at 25 % and 100 % side by side.
+
+    Parameters
+    ----------
+    folder : Path
+        Analysis output folder holding ``wilcoxon_025.csv`` and
+        ``wilcoxon_100.csv``.
+
+    Returns
+    -------
+    str
+        The ``tabular``. For each pair (A, B) and budget level it shows
+        the median difference A − B over instances, the number of
+        instances where A is better, and the Holm-adjusted p-value. A
+        dagger marks pairs that are not significant at the 5 % level.
+    """
+    frames = {
+        target: pd.read_csv(folder / f"wilcoxon_{round(100 * target):03d}.csv")
+        for target in TEST_TARGETS
+    }
+    pairs = frames[TEST_TARGETS[0]][["a", "b"]].itertuples(index=False)
+
+    group = " & ".join(rf"\multicolumn{{3}}{{c}}{{{pct(t)}}}" for t in TEST_TARGETS)
+    rules = " ".join(rf"\cmidrule(lr){{{3 + 3 * i}-{5 + 3 * i}}}" for i in range(len(TEST_TARGETS)))
+    sub = " & ".join([r"$\tilde{\Delta}$", "Wins", r"$p_{\mathrm{Holm}}$"] * len(TEST_TARGETS))
+    header = [rf" & & {group} \\", rules, rf"A & B & {sub} \\"]
+
+    body: list[str] = []
+    for a, b in pairs:
+        cells = [label(a), label(b)]
+        for target in TEST_TARGETS:
+            df = frames[target]
+            r = df[(df["a"] == a) & (df["b"] == b)].iloc[0]
+            p = fmt_p(r["p_holm"])
+            if not bool(r["significant"]):
+                p = p[:-1] + r"^{\dagger}$"
+            cells += [fmt_num(r["median_diff"]), f"${int(r['wins_a'])}$", p]
+        body.append(row(cells))
+    return tabular("ll" + "rrr" * len(TEST_TARGETS), header, body)
+
+
+def incumbent_table(all_dir: Path, top_dir: Path, order: list[str]) -> str:
+    """Compare the incumbent over all fidelities with the top-fidelity incumbent.
+
+    Parameters
+    ----------
+    all_dir : Path
+        Analysis output folder for the default incumbent (all fidelities).
+    top_dir : Path
+        Analysis output folder for ``--incumbent top``.
+    order : list of str
+        Row order of the optimizers.
+
+    Returns
+    -------
+    str
+        The ``tabular``. Mean rank at 25 % and 100 % and mean normalized
+        regret at 100 %, each for both incumbent definitions.
+    """
+    dfs = {
+        "all": pd.read_csv(all_dir / "summary.csv"),
+        "top": pd.read_csv(top_dir / "summary.csv"),
+    }
+
+    def mean_of(kind: str, metric: str, target: float) -> pd.Series:
+        df = dfs[kind]
+        return at_target(df[df["metric"] == metric], target).set_index("optimizer")["mean"]
+
+    blocks = [("rank", 0.25), ("rank", 1.0), ("regret", 1.0)]
+    values = {(m, t, kind): mean_of(kind, m, t) for m, t in blocks for kind in ("all", "top")}
+    optimizers = ordered(values[blocks[0] + ("all",)].index.tolist(), order)
+
+    names = {"rank": "Mean rank", "regret": "Mean regret"}
+    group = " & ".join(rf"\multicolumn{{2}}{{c}}{{{names[m]}, {pct(t)}}}" for m, t in blocks)
+    rules = " ".join(rf"\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}" for i in range(len(blocks)))
+    header = [rf" & {group} \\", rules, row(["Optimizer", *["All", "Top"] * len(blocks)])]
+
+    body: list[str] = []
+    for opt in optimizers:
+        cells = [label(opt)]
+        for m, t in blocks:
+            for kind in ("all", "top"):
+                x = float(values[(m, t, kind)][opt])
+                cells.append(f"${x:.2f}$" if m == "rank" else fmt_num(x))
+        body.append(row(cells))
+    return tabular("l" + "rr" * len(blocks), header, body)
+
+
+def format_setting(raw: str) -> str:
+    """Turn a JSON-encoded setting value into readable LaTeX text.
+
+    Parameters
+    ----------
+    raw : str
+        The ``value`` field of a settings CSV, as written by ``json.dumps``.
+
+    Returns
+    -------
+    str
+        The decoded value. ``null`` and an empty list become "none".
+        Floats keep four significant digits.
+    """
+    value = json.loads(raw)
+    if value is None or value == []:
+        return "none"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    return latex_escape(str(value))
+
+
+def settings_table(csv_path: Path, order: list[str]) -> str:
+    """Optimizer settings, one block per optimizer.
+
+    Parameters
+    ----------
+    csv_path : Path
+        CSV with the columns ``optimizer``, ``setting`` and ``value``.
+    order : list of str
+        Block order of the optimizers.
+
+    Returns
+    -------
+    str
+        The ``tabular``. The optimizer name is printed on the first row of
+        its block only.
+    """
+    # keep_default_na=False: pandas would otherwise read "null" as NaN.
+    df = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
+    body: list[str] = []
+    for opt in ordered(df["optimizer"].unique().tolist(), order):
+        if body:
+            body.append(r"\midrule")
+        block = df[df["optimizer"] == opt]
+        for i, (setting, raw) in enumerate(zip(block["setting"], block["value"])):
+            body.append(
+                row(
+                    [
+                        label(opt) if i == 0 else "",
+                        rf"\texttt{{{latex_escape(setting)}}}",
+                        format_setting(raw),
+                    ]
+                )
+            )
+    return tabular("lll", [row(["Optimizer", "Setting", "Value"])], body)
+
+
+def wall_time_table(csv_path: Path) -> str:
+    """Wall time per run and share of the total compute.
+
+    Parameters
+    ----------
+    csv_path : Path
+        CSV with the columns ``optimizer``, ``n``, ``mean``, ``median``,
+        ``max``, ``cpu_hours`` and ``share``.
+
+    Returns
+    -------
+    str
+        The ``tabular``. Rows keep the CSV order (most expensive first),
+        followed by a total row.
+    """
+    df = pd.read_csv(csv_path)
+    header = [
+        row(
+            [
+                "Optimizer",
+                "Runs",
+                r"Mean (s)",
+                r"Median (s)",
+                r"Max (s)",
+                "CPU hours",
+                r"Share (\%)",
+            ]
+        )
+    ]
+    body = [
+        row(
+            [
+                label(r["optimizer"]),
+                f"${int(r['n'])}$",
+                fmt_num(r["mean"]),
+                fmt_num(r["median"]),
+                fmt_num(r["max"]),
+                f"${r['cpu_hours']:.2f}$",
+                f"${100 * r['share']:.1f}$",
+            ]
+        )
+        for _, r in df.iterrows()
+    ]
+    total = row(
+        [
+            "Total",
+            f"${int(df['n'].sum())}$",
+            "",
+            "",
+            "",
+            f"${df['cpu_hours'].sum():.2f}$",
+            "$100.0$",
+        ]
+    )
+    return tabular("lrrrrrr", header, [*body, r"\midrule", total])
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command-line arguments.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Arguments to parse. Defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    argparse.Namespace
+        The folders to read from and the output folder.
+    """
+    parser = argparse.ArgumentParser(description="Write the report tables as LaTeX.")
+    parser.add_argument(
+        "--so",
+        type=Path,
+        default=Path("results/final_so/figures"),
+        help="single-objective analysis output (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--so-top",
+        type=Path,
+        default=Path("results/final_so/figures_top"),
+        help="output of analyze.py --incumbent top (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--mo",
+        type=Path,
+        default=Path("results/final_mo/figures"),
+        help="multi-objective analysis output (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--appendix",
+        type=Path,
+        default=Path("results/appendix"),
+        help="output of scripts/appendix_tables.py (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("results/tables"),
+        help="folder for the .tex files (default: %(default)s)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Write every report table to ``--out``.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Command-line arguments. Defaults to ``sys.argv[1:]``.
+    """
+    args = parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    tables: dict[str, str] = {
+        "friedman": friedman_table(args.so, args.mo),
+        "summary_so_regret": summary_table(args.so, "regret", SO_ORDER),
+        "summary_so_rank": summary_table(args.so, "rank", SO_ORDER),
+        "summary_mo_hvi": summary_table(args.mo, "hvi", MO_ORDER),
+        "summary_mo_rank": summary_table(args.mo, "rank", MO_ORDER),
+        "wilcoxon_so": wilcoxon_table(args.so),
+        "wilcoxon_mo": wilcoxon_table(args.mo),
+        "incumbent_sensitivity": incumbent_table(args.so, args.so_top, SO_ORDER),
+        "settings_so": settings_table(args.appendix / "final_so_settings.csv", SO_ORDER),
+        "settings_mo": settings_table(args.appendix / "final_mo_settings.csv", MO_ORDER),
+        "wall_times_so": wall_time_table(args.appendix / "final_so_wall_times.csv"),
+        "wall_times_mo": wall_time_table(args.appendix / "final_mo_wall_times.csv"),
+    }
+    for name, tex in tables.items():
+        path = args.out / f"{name}.tex"
+        path.write_text(tex)
+        print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()
