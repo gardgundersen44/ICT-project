@@ -5,7 +5,7 @@ Usage
     uv run python -m scripts.appendix_tables results/final_so results/final_mo --out results/appendix
 
 Writes ``<out>/<study>_settings.csv`` (optimizer, setting, value) and
-``<out>/<study>_wall_times.csv`` (n, mean, median, max, CPU hours, share),
+``<out>/<study>_wall_times.csv`` (n, mean, median, max, summed wall-clock hours, share),
 where ``<study>`` is the run folder's name. Fails if an optimizer's settings
 differ between its runs.
 """
@@ -73,10 +73,10 @@ def settings_table(settings: dict[str, dict]) -> pd.DataFrame:
 
 
 def wall_time_table(times: dict[str, list[float]]) -> pd.DataFrame:
-    """Per optimizer: n, mean, median, max (s), total CPU hours, share of total."""
+    """Per optimizer: n, mean, median, max (s), summed wall-clock hours, share of total."""
     df = pd.DataFrame([{"optimizer": opt, "seconds": t} for opt, ts in times.items() for t in ts])
     out = df.groupby("optimizer")["seconds"].agg(["count", "mean", "median", "max", "sum"])
-    out["cpu_hours"] = out["sum"] / 3600
+    out["wall_hours"] = out["sum"] / 3600
     out["share"] = out["sum"] / out["sum"].sum()
     return (
         out.drop(columns="sum")
@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> None:
             f"{sum(len(t) for t in times.values())} runs with wall time"
         )
         print(wt.to_string(index=False, float_format=lambda x: f"{x:.3g}"))
-        print(f"total CPU hours: {wt['cpu_hours'].sum():.2f}")
+        print(f"total summed wall-clock hours: {wt['wall_hours'].sum():.2f}")
         if len(versions) == 1:
             print("versions:", json.loads(next(iter(versions))))
         else:
