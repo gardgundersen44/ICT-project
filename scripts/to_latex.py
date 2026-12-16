@@ -19,7 +19,10 @@ Tables written to ``--out``:
 * ``incumbent_sensitivity.tex``: mean rank and mean regret with the
   incumbent taken over all fidelities and over the top fidelity only.
 * ``settings_so.tex``, ``settings_mo.tex``: optimizer settings.
-* ``wall_times_so.tex``, ``wall_times_mo.tex``: wall time per run.
+* ``wall_times_so.tex``, ``wall_times_mo.tex``: wall time per run and
+  summed wall-clock hours per optimizer.
+* ``compute_totals.tex``: runs, summed wall-clock hours and estimated
+  elapsed hours per study, with a total row. Read from the result files.
 
 Usage::
 
@@ -36,6 +39,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from scripts.compute_totals import study_totals
 from src.plotting import STYLES
 
 SO_ORDER: list[str] = [
@@ -514,15 +518,18 @@ def wall_time_table(csv_path: Path) -> str:
     ----------
     csv_path : Path
         CSV with the columns ``optimizer``, ``n``, ``mean``, ``median``,
-        ``max``, ``cpu_hours`` and ``share``.
+        ``max``, ``wall_hours`` (``cpu_hours`` in older CSVs) and ``share``.
 
     Returns
     -------
     str
         The ``tabular``. Rows keep the CSV order (most expensive first),
-        followed by a total row.
+        followed by a total row. "Total (h)" is the summed wall-clock time
+        of all runs, which equals CPU time only for single-threaded runs.
     """
     df = pd.read_csv(csv_path)
+    if "wall_hours" not in df.columns:
+        df = df.rename(columns={"cpu_hours": "wall_hours"})
     header = [
         row(
             [
@@ -531,7 +538,7 @@ def wall_time_table(csv_path: Path) -> str:
                 r"Mean (s)",
                 r"Median (s)",
                 r"Max (s)",
-                "CPU hours",
+                "Total (h)",
                 r"Share (\%)",
             ]
         )
@@ -544,7 +551,7 @@ def wall_time_table(csv_path: Path) -> str:
                 fmt_num(r["mean"]),
                 fmt_num(r["median"]),
                 fmt_num(r["max"]),
-                f"${r['cpu_hours']:.2f}$",
+                f"${r['wall_hours']:.2f}$",
                 f"${100 * r['share']:.1f}$",
             ]
         )
@@ -557,11 +564,52 @@ def wall_time_table(csv_path: Path) -> str:
             "",
             "",
             "",
-            f"${df['cpu_hours'].sum():.2f}$",
+            f"${df['wall_hours'].sum():.2f}$",
             "$100.0$",
         ]
     )
     return tabular("lrrrrrr", header, [*body, r"\midrule", total])
+
+
+def compute_table(run_dirs: dict[str, Path]) -> str:
+    """Runs, summed wall-clock hours and estimated elapsed hours per study.
+
+    Parameters
+    ----------
+    run_dirs : dict of str to Path
+        Display name of each study mapped to its experiment folder (the
+        folder holding the ``seed_*.json`` result files).
+
+    Returns
+    -------
+    str
+        The ``tabular``. One row per study and a total row. The elapsed
+        time is estimated from the modification times of the result files
+        (see ``scripts/compute_totals.py``) and is only correct for a study
+        that ran in one go.
+    """
+    totals = {name: study_totals(path) for name, path in run_dirs.items()}
+    header = [row(["Study", "Runs", "Summed (h)", "Elapsed (h)"])]
+    body = [
+        row(
+            [
+                name,
+                f"${t.runs}$",
+                f"${t.summed_hours:.2f}$",
+                f"${t.elapsed_hours:.2f}$",
+            ]
+        )
+        for name, t in totals.items()
+    ]
+    total = row(
+        [
+            "Total",
+            f"${sum(t.runs for t in totals.values())}$",
+            f"${sum(t.summed_hours for t in totals.values()):.2f}$",
+            f"${sum(t.elapsed_hours for t in totals.values()):.2f}$",
+        ]
+    )
+    return tabular("lrrr", header, [*body, r"\midrule", total])
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +656,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="output of scripts/appendix_tables.py (default: %(default)s)",
     )
     parser.add_argument(
+        "--so-runs",
+        type=Path,
+        default=Path("results/final_so"),
+        help="single-objective result files, for compute_totals (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--mo-runs",
+        type=Path,
+        default=Path("results/final_mo"),
+        help="multi-objective result files, for compute_totals (default: %(default)s)",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=Path("results/tables"),
@@ -640,6 +700,9 @@ def main(argv: list[str] | None = None) -> None:
         "settings_mo": settings_table(args.appendix / "final_mo_settings.csv", MO_ORDER),
         "wall_times_so": wall_time_table(args.appendix / "final_so_wall_times.csv"),
         "wall_times_mo": wall_time_table(args.appendix / "final_mo_wall_times.csv"),
+        "compute_totals": compute_table(
+            {"Single-objective": args.so_runs, "Multi-objective": args.mo_runs}
+        ),
     }
     for name, tex in tables.items():
         path = args.out / f"{name}.tex"
