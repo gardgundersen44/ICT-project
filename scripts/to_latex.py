@@ -16,6 +16,10 @@ Tables written to ``--out``:
   column is bold.
 * ``wilcoxon_so.tex``, ``wilcoxon_mo.tex``: pairwise Wilcoxon signed-rank
   tests with Holm correction at 25 % and 100 % side by side.
+* ``wilcoxon_so_key.tex``, ``wilcoxon_mo_key.tex``: the same tests for the
+  pairs in ``SO_KEY_PAIRS`` and ``MO_KEY_PAIRS`` only, each pair oriented
+  as listed there. The Holm-adjusted p-values come from the full family of
+  pairs, so they equal those in the full tables.
 * ``incumbent_sensitivity.tex``: mean rank and mean regret with the
   incumbent taken over all fidelities and over the top fidelity only.
 * ``settings_so.tex``, ``settings_mo.tex``: optimizer settings.
@@ -62,6 +66,48 @@ MO_ORDER: list[str] = [
     "optuna-MOTPE",
 ]
 """Multi-objective optimizers in table order."""
+
+SO_KEY_PAIRS: list[list[tuple[str, str]]] = [
+    [
+        ("hyperband", "rnd"),
+        ("smac-HB", "smac-FF"),
+        ("bohb", "optuna-FF"),
+        ("optuna-TPE", "optuna-FF"),
+        ("dehb", "rnd"),
+    ],
+    [
+        ("optuna-FF", "rnd"),
+        ("smac-FF", "rnd"),
+    ],
+]
+"""Single-objective pairs for the main text, in groups separated by a rule.
+
+First, each multi-fidelity optimizer against the full-fidelity optimizer
+with the same proposal mechanism (DEHB has none, so random search). Then
+the model-based full-fidelity optimizers against random search.
+"""
+
+MO_KEY_PAIRS: list[list[tuple[str, str]]] = [
+    [
+        ("smac-ParEGO", "rnd"),
+        ("optuna-NSGA2", "rnd"),
+        ("optuna-MOTPE", "rnd"),
+    ],
+    [
+        ("smac-ParEGO", "rnd-x4"),
+        ("optuna-NSGA2", "rnd-x4"),
+        ("optuna-MOTPE", "rnd-x4"),
+    ],
+    [
+        ("smac-ParEGO", "optuna-NSGA2"),
+        ("smac-ParEGO", "optuna-MOTPE"),
+        ("optuna-NSGA2", "optuna-MOTPE"),
+    ],
+    [
+        ("rnd-x4", "rnd"),
+    ],
+]
+"""All ten multi-objective pairs, oriented and grouped for the main text."""
 
 SUMMARY_TARGETS: list[float] = [0.1, 0.25, 0.5, 1.0]
 """Budget fractions shown in the mean ± SE tables."""
@@ -404,6 +450,97 @@ def wilcoxon_table(folder: Path) -> str:
     return tabular("ll" + "rrr" * len(TEST_TARGETS), header, body)
 
 
+def oriented_pair(df: pd.DataFrame, a: str, b: str) -> tuple[float, int, pd.Series]:
+    """Look up one Wilcoxon pair and orient it as (a, b).
+
+    The analysis writes each pair once, in the column order of its table.
+    If the CSV holds the pair as (b, a), the median difference changes sign
+    and the wins of b are used. The p-values do not depend on the order.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        One Wilcoxon CSV.
+    a, b : str
+        Optimizers in the desired order.
+
+    Returns
+    -------
+    median_diff : float
+        Median over instances of a - b (negative: a is better).
+    wins : int
+        Number of instances where a is better.
+    row : pd.Series
+        The CSV row, for the p-values.
+
+    Raises
+    ------
+    KeyError
+        If the pair is not in the CSV.
+    ValueError
+        If the pair is stored reversed and the CSV has no ``wins_b`` column
+        (written by older versions of ``analyze.py``; rerun it).
+    """
+    same = df[(df["a"] == a) & (df["b"] == b)]
+    if not same.empty:
+        r = same.iloc[0]
+        return float(r["median_diff"]), int(r["wins_a"]), r
+    swapped = df[(df["a"] == b) & (df["b"] == a)]
+    if swapped.empty:
+        raise KeyError(f"Pair ({a}, {b}) not found in the Wilcoxon CSV.")
+    r = swapped.iloc[0]
+    if "wins_b" not in r.index:
+        raise ValueError(
+            f"Pair ({a}, {b}) is stored as ({b}, {a}) and the CSV has no wins_b "
+            "column. Rerun analyze.py to regenerate the Wilcoxon CSVs."
+        )
+    return -float(r["median_diff"]), int(r["wins_b"]), r
+
+
+def wilcoxon_key_table(folder: Path, groups: list[list[tuple[str, str]]]) -> str:
+    """Wilcoxon tests for selected pairs, oriented as given, at 25 % and 100 %.
+
+    Parameters
+    ----------
+    folder : Path
+        Analysis output folder holding ``wilcoxon_025.csv`` and
+        ``wilcoxon_100.csv``.
+    groups : list of list of (str, str)
+        Pairs (A, B) in display order. Groups are separated by a rule.
+
+    Returns
+    -------
+    str
+        The ``tabular``, in the same format as ``wilcoxon_table``. The
+        median difference is A − B and "Wins" counts the instances where A
+        is better. The Holm-adjusted p-values are those of the full family
+        of pairs. A dagger marks pairs that are not significant.
+    """
+    frames = {
+        target: pd.read_csv(folder / f"wilcoxon_{round(100 * target):03d}.csv")
+        for target in TEST_TARGETS
+    }
+    group = " & ".join(rf"\multicolumn{{3}}{{c}}{{{pct(t)}}}" for t in TEST_TARGETS)
+    rules = " ".join(rf"\cmidrule(lr){{{3 + 3 * i}-{5 + 3 * i}}}" for i in range(len(TEST_TARGETS)))
+    sub = " & ".join([r"$\tilde{\Delta}$", "Wins", r"$p_{\mathrm{Holm}}$"] * len(TEST_TARGETS))
+    header = [rf" & & {group} \\", rules, rf"A & B & {sub} \\"]
+
+    body: list[str] = []
+    for pairs in groups:
+        if body:
+            body.append(r"\midrule")
+        for a, b in pairs:
+            cells = [label(a), label(b)]
+            for target in TEST_TARGETS:
+                median_diff, wins, r = oriented_pair(frames[target], a, b)
+                p = fmt_p(r["p_holm"])
+                if not bool(r["significant"]):
+                    p = p[:-1] + r"^{\dagger}$"
+                cells += [fmt_num(median_diff), f"${wins}$", p]
+            body.append(row(cells))
+    return tabular("ll" + "rrr" * len(TEST_TARGETS), header, body)
+
+
 def incumbent_table(all_dir: Path, top_dir: Path, order: list[str]) -> str:
     """Compare the incumbent over all fidelities with the top-fidelity incumbent.
 
@@ -695,6 +832,8 @@ def main(argv: list[str] | None = None) -> None:
         "summary_mo_rank": summary_table(args.mo, "rank", MO_ORDER),
         "wilcoxon_so": wilcoxon_table(args.so),
         "wilcoxon_mo": wilcoxon_table(args.mo),
+        "wilcoxon_so_key": wilcoxon_key_table(args.so, SO_KEY_PAIRS),
+        "wilcoxon_mo_key": wilcoxon_key_table(args.mo, MO_KEY_PAIRS),
         "incumbent_sensitivity": incumbent_table(args.so, args.so_top, SO_ORDER),
         "settings_so": settings_table(args.appendix / "final_so_settings.csv", SO_ORDER),
         "settings_mo": settings_table(args.appendix / "final_mo_settings.csv", MO_ORDER),

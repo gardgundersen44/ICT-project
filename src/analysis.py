@@ -612,8 +612,8 @@ def wilcoxon_holm(values: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
     -------
     pd.DataFrame
         One row per pair: ``a``, ``b``, ``median_diff`` (a - b; negative means
-        a is better), ``wins_a`` (instances where a is better), statistic, p,
-        p_holm, significant.
+        a is better), ``wins_a`` and ``wins_b`` (instances where a or b is
+        better; ties count for neither), statistic, p, p_holm, significant.
     """
     rows = []
     for a, b in combinations(values.columns, 2):
@@ -625,6 +625,7 @@ def wilcoxon_holm(values: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
                 "b": b,
                 "median_diff": float(diff.median()),
                 "wins_a": int((diff < 0).sum()),
+                "wins_b": int((diff > 0).sum()),
                 "statistic": float(res.statistic),
                 "p": float(res.pvalue),
             }
