@@ -381,8 +381,10 @@ def plot_per_instance(
     start: float = 0.0,
     yscale: str = "linear",
     ncols: int = 2,
+    nrows: int | None = None,
     panel_size: tuple[float, float] = (3.2, 2.4),
     min_width: float = 6.0,
+    label_size: float = 9,
 ) -> Figure:
     """Small multiples: one panel per instance, band = ±1 SE over seeds.
 
@@ -400,21 +402,36 @@ def plot_per_instance(
         Y-axis scale.
     ncols : int, default 2
         Panels per row (reduced to the number of instances if fewer).
+    nrows : int, optional
+        Number of rows. None (default) uses as many as the panels need. A
+        larger value leaves empty rows at the bottom, so pages with fewer
+        instances keep the same figure size (see ``plot_per_instance_pages``).
     panel_size : tuple of float, default (3.2, 2.4)
         Size of one panel in inches.
     min_width : float, default 6.0
         Minimum figure width in inches, so the legend fits and a single
         panel is centred under it.
+    label_size : float, default 9
+        Font size of panel titles and axis labels.
 
     Returns
     -------
     matplotlib.figure.Figure
+
+    Raises
+    ------
+    ValueError
+        If ``nrows`` is too small for the panels.
     """
     if optimizers is not None:
         agg_seed = agg_seed[agg_seed["optimizer"].isin(optimizers)]
     panels = agg_seed[["scenario", "instance"]].drop_duplicates().values.tolist()
     ncols = max(1, min(ncols, len(panels)))
-    nrows = -(-len(panels) // ncols)
+    needed = -(-len(panels) // ncols)
+    if nrows is None:
+        nrows = needed
+    elif nrows < needed:
+        raise ValueError(f"nrows={nrows} is too small for {len(panels)} panels in {ncols} columns.")
     width = max(panel_size[0] * ncols, min_width)
     fig = plt.figure(figsize=(width, panel_size[1] * nrows), layout="constrained")
     if ncols == 1:
@@ -431,15 +448,93 @@ def plot_per_instance(
         cur = agg_seed[(agg_seed["scenario"] == scenario) & (agg_seed["instance"] == instance)]
         _draw_curves(ax, cur, start=start)
         ax.set_xlim(start, 1.0)
-        ax.set_title(f"{scenario} / {instance}", fontsize=9, color=INK, loc="center")
+        ax.set_title(f"{scenario} / {instance}", fontsize=label_size, color=INK, loc="center")
         if i // ncols == nrows - 1 or i + ncols >= len(panels):
-            ax.set_xlabel("Fraction of budget used", fontsize=9)
+            ax.set_xlabel("Fraction of budget used", fontsize=label_size)
         if i % ncols == 0:
-            ax.set_ylabel(ylabel, fontsize=9)
+            ax.set_ylabel(ylabel, fontsize=label_size)
     for ax in axes[len(panels) :]:
         ax.set_visible(False)
     _add_legend(fig, _ordered(agg_seed["optimizer"]))
     return fig
+
+
+def plot_per_instance_pages(
+    agg_seed: pd.DataFrame,
+    ylabel: str,
+    *,
+    per_page: int = 12,
+    ncols: int = 4,
+    width: float = 6.3,
+    panel_height: float = 1.6,
+    yscale: str = "linear",
+    start: float = 0.0,
+) -> list[Figure]:
+    """Per-instance small multiples split over pages that fit a report page.
+
+    The instances are split as evenly as possible over
+    ``ceil(n / per_page)`` pages (34 instances give 12, 11 and 11). Every
+    page has the same number of rows and the same size, so the panels are
+    scaled alike in the report. The figure is drawn at ``width`` inches,
+    about the text width of an A4 page, so the fonts print at their own size.
+
+    Parameters
+    ----------
+    agg_seed : pandas.DataFrame
+        Output of ``aggregate(..., over="seed")``.
+    ylabel : str
+        Y-axis label of the leftmost panels.
+    per_page : int, default 12
+        Largest number of instances on one page.
+    ncols : int, default 4
+        Panels per row.
+    width : float, default 6.3
+        Figure width in inches.
+    panel_height : float, default 1.6
+        Height of one panel row in inches.
+    yscale : {"linear", "log"}, default "linear"
+        Y-axis scale.
+    start : float, default 0.0
+        First budget fraction shown.
+
+    Returns
+    -------
+    list of matplotlib.figure.Figure
+        One figure per page, in instance order.
+
+    Raises
+    ------
+    ValueError
+        If ``per_page`` or ``ncols`` is below 1.
+    """
+    if per_page < 1 or ncols < 1:
+        raise ValueError("per_page and ncols must be at least 1.")
+    keys = agg_seed[["scenario", "instance"]].drop_duplicates()
+    instances = list(keys.itertuples(index=False, name=None))
+    n_pages = max(1, math.ceil(len(instances) / per_page))
+    # Balanced split: the first pages take one extra instance if needed.
+    base, extra = divmod(len(instances), n_pages)
+    sizes = [base + (1 if p < extra else 0) for p in range(n_pages)]
+    nrows = math.ceil(max(sizes) / ncols)
+    figs, first = [], 0
+    for size in sizes:
+        chunk = set(instances[first : first + size])
+        first += size
+        mask = [(s, i) in chunk for s, i in zip(agg_seed["scenario"], agg_seed["instance"])]
+        figs.append(
+            plot_per_instance(
+                agg_seed[mask],
+                ylabel,
+                start=start,
+                yscale=yscale,
+                ncols=ncols,
+                nrows=nrows,
+                panel_size=(width / ncols, panel_height),
+                min_width=width,
+                label_size=8,
+            )
+        )
+    return figs
 
 
 def plot_cd(
