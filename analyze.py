@@ -103,7 +103,7 @@ CD_TARGETS: tuple[float, ...] = (0.25, 1.0)
 """Budget fractions for the Friedman, Nemenyi and Wilcoxon tests (as YAHPO)."""
 
 FRONT_INSTANCE = "126029"
-"""Instance of the front figure: median difficulty, and the single-objective pilot instance."""
+"""Instance of the front figure: the single-objective pilot instance, on which the methods differ clearly."""
 
 FRONT_SEED = 0
 """Seed of the front figure."""
