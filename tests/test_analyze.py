@@ -19,6 +19,8 @@ EXPECTED = [
     "regret.png",
     "regret_per_instance.pdf",
     "regret_per_instance.png",
+    "regret_per_instance_p1.pdf",
+    "regret_per_instance_p1.png",
     # tables
     "summary.csv",
     "per_seed.csv",
@@ -45,6 +47,8 @@ EXPECTED_MO = [
     "hvi.png",
     "hvi_per_instance.pdf",
     "hvi_per_instance.png",
+    "hvi_per_instance_p1.pdf",
+    "hvi_per_instance_p1.png",
     "rank.pdf",
     "rank.png",
     "summary.csv",
@@ -176,3 +180,21 @@ def test_analyze_mo_writes_all_outputs(tmp_path: Path) -> None:
     assert set(summary["metric"]) == {"hvi", "rank"}
     final = summary[(summary["metric"] == "rank") & (summary["target"] == 1.0)]
     assert final.set_index("optimizer").loc["smac-ParEGO", "mean"] == pytest.approx(1.0)
+
+
+def test_per_instance_pages_split_evenly() -> None:
+    """34 instances split into 12, 11 and 11 panels on pages of equal size."""
+    import pandas as pd
+
+    from src.plotting import plot_per_instance_pages
+
+    rows = [
+        {"scenario": "lcbench", "instance": str(i), "optimizer": "rnd", "frac": f, "mean": 1 - f, "se": 0.0}
+        for i in range(34)
+        for f in (0.0, 0.5, 1.0)
+    ]
+    figs = plot_per_instance_pages(pd.DataFrame(rows), "Normalized regret")
+    shown = [sum(ax.get_visible() for ax in fig.axes) for fig in figs]
+    sizes = {tuple(fig.get_size_inches()) for fig in figs}
+    assert shown == [12, 11, 11]
+    assert len(sizes) == 1

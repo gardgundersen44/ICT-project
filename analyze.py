@@ -17,6 +17,8 @@ Single-objective outputs:
 - ``rank.pdf``: mean rank, same panels, from 10 % of the budget.
 - ``rank_all.pdf``: all methods in one panel, no bands (overview).
 - ``regret_per_instance.pdf``: one panel per instance, ±1 SE over seeds.
+- ``regret_per_instance_p1.pdf``, ``_p2``, ...: the same panels in a 4-column
+  grid over pages that fit the report (12 instances or fewer per page).
 - ``summary.csv``: mean, SE and n of regret and rank at 10, 25, 50 and 100 %.
 - ``per_seed.csv``: each run's incumbent and regret at 25 % and 100 %.
 - ``incumbent_fidelity.csv``: per run, whether its best value came from a
@@ -27,6 +29,7 @@ Two-objective outputs:
 - ``hvi.pdf``: mean normalized hypervolume indicator (log axis).
 - ``rank.pdf``: mean rank on HVI, from 10 % of the budget.
 - ``hvi_per_instance.pdf``: one panel per instance, ±1 SE over seeds.
+- ``hvi_per_instance_p1.pdf``, ``_p2``, ...: report pages, as above.
 - ``fronts_<instance>_seed<seed>.pdf``: final fronts of each method on one
   instance (if that instance is present).
 - ``summary.csv`` and ``per_seed.csv``: as above, for HVI.
@@ -82,6 +85,7 @@ from src.plotting import (
     plot_fronts,
     plot_panels,
     plot_per_instance,
+    plot_per_instance_pages,
     plot_rank_heatmap,
 )
 
@@ -151,6 +155,20 @@ def save(fig: plt.Figure, path: Path) -> None:
     fig.savefig(path.with_suffix(".pdf"))
     fig.savefig(path.with_suffix(".png"), dpi=200)
     plt.close(fig)
+
+
+def save_pages(figs: list[plt.Figure], path: Path) -> None:
+    """Save the pages of a multi-page figure as ``<path>_p1``, ``<path>_p2``, ...
+
+    Parameters
+    ----------
+    figs : list of matplotlib.figure.Figure
+        The pages, in order. Each is saved with ``save`` and closed.
+    path : Path
+        Target without suffix and page number.
+    """
+    for page, fig in enumerate(figs, start=1):
+        save(fig, path.with_name(f"{path.name}_p{page}"))
 
 
 def summarize(values: pd.DataFrame, ranks: pd.DataFrame, value: str = "regret") -> pd.DataFrame:
@@ -381,6 +399,9 @@ def analyze(run_dir: Path, incumbent: str = "all") -> Path:
         out / "rank_all",
     )
     save(plot_per_instance(regret_seed, "Normalized regret"), out / "regret_per_instance")
+    save_pages(
+        plot_per_instance_pages(regret_seed, "Normalized regret"), out / "regret_per_instance"
+    )
 
     summarize(regret, ranks).to_csv(out / "summary.csv", index=False, float_format="%.4f")
     per_seed(grid).to_csv(out / "per_seed.csv", index=False, float_format="%.4f")
@@ -442,6 +463,10 @@ def analyze_mo(run_dir: Path) -> Path:
         out / "rank",
     )
     save(plot_per_instance(hvi_seed, "Normalized HVI", yscale="log"), out / "hvi_per_instance")
+    save_pages(
+        plot_per_instance_pages(hvi_seed, "Normalized HVI", yscale="log"),
+        out / "hvi_per_instance",
+    )
     if FRONT_INSTANCE in set(df["instance"]):
         save(
             plot_fronts(df, names, FRONT_INSTANCE, FRONT_SEED),
